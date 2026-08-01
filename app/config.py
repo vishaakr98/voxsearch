@@ -1,0 +1,30 @@
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_prefix="VOXSEARCH_", extra="ignore")
+
+    embedding_model: str = "all-MiniLM-L6-v2"
+    embedding_device: str = "auto"
+    embedding_batch_size: int = 64
+
+    chunk_size_tokens: int = 254
+    chunk_overlap_ratio: float = 0.20
+    silence_gap_seconds: float = 2.0
+
+    data_dir: Path = PROJECT_ROOT / "data"
+    faiss_store_dir: Path = PROJECT_ROOT / "faiss_store"
+
+    @property
+    def chunk_overlap_tokens(self) -> int:
+        return int(self.chunk_size_tokens * self.chunk_overlap_ratio)
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

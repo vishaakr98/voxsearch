@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.py[cod]
+.DS_Store
+.env
+
+learnings/
+VOXSEARCH_SPEC.md
+
+data/uploads/
+data/transcriptions/
+data/validation/
+faiss_store/
+mlruns/
+mlflow.db
+*.sqlite
+*.db

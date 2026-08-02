@@ -162,9 +162,18 @@ scored higher. A similarity threshold cannot fix this, because it cannot disting
 off-topic chunk from an on-topic non-answer — both appear as a number. Hence `top_k > 1` and an
 LLM re-ranking stage before generation.
 
-**Retrieval parameters are measured, not assumed.** Chunk size, overlap ratio, `top_k`, and
-the relevance threshold are all configurable, and are tuned against a labelled evaluation
-set rather than inherited from defaults.
+**Retrieval parameters are measured, not assumed.** Chunk size, overlap ratio, `top_k`, and the
+relevance threshold are all configurable and tuned against a labelled evaluation set rather than
+inherited from defaults. Ground truth is anchored to **audio time spans rather than chunk ids**,
+so labels survive re-chunking — otherwise sweeping chunk size, the harness's main purpose,
+silently invalidates every label.
+
+**Every retrieval score is reported beside its random baseline.** Retrieving *k* of *n* chunks is
+a large fraction of a small corpus, so a meaningless retriever scores well; the exact probability
+that *k* random chunks contain a relevant one is printed next to each result. Labelling errors are
+also separated from retrieval failures — a question with no relevant chunk anywhere in the index
+is reported as unanswerable rather than counted as a miss, since a typo'd timestamp otherwise
+depresses every configuration equally and looks like a genuine finding.
 
 ## Status
 
@@ -178,7 +187,7 @@ Under active development.
 | Configuration | Implemented |
 | LangGraph query pipeline (retrieval path) | Implemented |
 | Query classification | Implemented, rule-based; LLM version planned |
-| Evaluation harness | Next |
+| Retrieval evaluation harness | Implemented; needs a book-length corpus to give trustworthy absolute scores |
 | Agentic quality gates and self-check | Planned |
 | Audio transcription | Planned |
 | API, frontend, containers | Planned |

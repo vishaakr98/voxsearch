@@ -37,6 +37,12 @@ class Embedder:
     def max_input_tokens(self) -> int:
         return self._model.max_seq_length
 
+    @property
+    def tokenizer(self):
+        """The model's own tokenizer. Chunking must count with this one, or the chunker's
+        budget and the model's limit disagree and chunks truncate silently."""
+        return self._model.tokenizer
+
     def encode(self, texts: Sequence[str]) -> np.ndarray:
         if not texts:
             return np.empty((0, self.dimension), dtype=np.float32)

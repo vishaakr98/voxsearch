@@ -1,0 +1,93 @@
+{
+  "book_id": "kessel-point",
+  "fixture": "data/fixtures/kessel_point.json",
+  "note": "Answer spans are book-absolute seconds, so they survive re-chunking. Small by design — this dataset exists to exercise the harness, not to produce trustworthy absolute scores. Compare against random_hit_at_k before believing any number.",
+  "questions": [
+    {
+      "question": "How many years did Elias Thorn serve the light?",
+      "answer_spans": [{"chapter_id": 1, "start": 12.1, "end": 18.9}],
+      "expected_answer": "Thirty-one years",
+      "query_type": "factual",
+      "notes": "Chapter 3 gives thirty-four years at his departure; this asks about the opening state."
+    },
+    {
+      "question": "How many steps lead up to the lamp room?",
+      "answer_spans": [
+        {"chapter_id": 1, "start": 30.8, "end": 37.2},
+        {"chapter_id": 2, "start": 125.7, "end": 132.2}
+      ],
+      "expected_answer": "A hundred and four",
+      "query_type": "factual"
+    },
+    {
+      "question": "Where was the lighthouse lens made?",
+      "answer_spans": [{"chapter_id": 1, "start": 43.6, "end": 49.1}],
+      "expected_answer": "Birmingham, in 1872",
+      "query_type": "factual"
+    },
+    {
+      "question": "Why did the keeper refuse to give his cat a name?",
+      "answer_spans": [{"chapter_id": 1, "start": 75.5, "end": 82.0}],
+      "expected_answer": "He believed naming things invited grief",
+      "query_type": "analytical"
+    },
+    {
+      "question": "What was the name of the ship that was wrecked?",
+      "answer_spans": [
+        {"chapter_id": 2, "start": 92.9, "end": 99.3},
+        {"chapter_id": 2, "start": 119.0, "end": 125.7}
+      ],
+      "expected_answer": "The Marianne",
+      "query_type": "factual"
+    },
+    {
+      "question": "How many people survived the wreck?",
+      "answer_spans": [{"chapter_id": 2, "start": 138.9, "end": 145.3}],
+      "expected_answer": "Nine, out of a complement of twenty-three",
+      "query_type": "factual"
+    },
+    {
+      "question": "On what date did the storm arrive?",
+      "answer_spans": [{"chapter_id": 2, "start": 92.9, "end": 99.3}],
+      "expected_answer": "The fourteenth of October",
+      "query_type": "factual"
+    },
+    {
+      "question": "What exactly did Elias write in the ledger on the day of the wreck?",
+      "answer_spans": [{"chapter_id": 2, "start": 171.8, "end": 185.0}],
+      "expected_answer": "\"Gale southwest. Vessel lost.\"",
+      "query_type": "specific"
+    },
+    {
+      "question": "What did the Board decide to do with the lighthouse?",
+      "answer_spans": [
+        {"chapter_id": 3, "start": 188.5, "end": 195.0},
+        {"chapter_id": 3, "start": 195.0, "end": 201.6}
+      ],
+      "expected_answer": "Automate the light and discontinue the keeper's post",
+      "query_type": "factual"
+    },
+    {
+      "question": "Why did Elias Thorn really leave Kessel Point?",
+      "answer_spans": [
+        {"chapter_id": 3, "start": 241.2, "end": 247.8},
+        {"chapter_id": 3, "start": 247.8, "end": 254.3}
+      ],
+      "expected_answer": "Because the light no longer required anyone to be awake for it, not because of the Board's letter",
+      "query_type": "analytical"
+    },
+    {
+      "question": "When did Elias Thorn leave the lighthouse?",
+      "answer_spans": [{"chapter_id": 3, "start": 234.7, "end": 241.2}],
+      "expected_answer": "The second of May, after thirty-four years",
+      "query_type": "factual"
+    },
+    {
+      "question": "What happened in chapter two?",
+      "answer_spans": [{"chapter_id": 2, "start": 92.9, "end": 185.0}],
+      "expected_answer": "A storm wrecked the Marianne on the outer shoal and Elias rescued nine of the twenty-three aboard",
+      "query_type": "summary",
+      "notes": "Broad ground truth on purpose — a summary question should be satisfied by any part of the chapter."
+    }
+  ]
+}

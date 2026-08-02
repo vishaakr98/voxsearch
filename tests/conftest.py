@@ -37,3 +37,36 @@ def kessel_chunks(tokenizer, kessel_segments):
 def kessel_index(embedder, kessel_chunks):
     vectors = embedder.encode_chunks(kessel_chunks)
     return build_index(kessel_chunks, vectors, embedder.model_name)
+
+
+@pytest.fixture(scope="session")
+def index_provider(kessel_index):
+    def provide(book_id: str):
+        if book_id != "kessel-point":
+            raise KeyError(book_id)
+        return kessel_index
+
+    return provide
+
+
+@pytest.fixture(scope="session")
+def query_graph(embedder, index_provider):
+    from app.graphs.query_graph import build_query_graph
+
+    return build_query_graph(embedder, index_provider)
+
+
+@pytest.fixture(scope="session")
+def late_start_graph(embedder):
+    """A book whose first chunk starts at 10s, so until_time_seconds below that excludes
+    everything. The Kessel fixture cannot reach a zero cutoff because its first chunk
+    starts at 0.0."""
+    from app.graphs.query_graph import build_query_graph
+    from app.nodes.chunking.chunk import Chunk
+
+    chunks = [
+        Chunk("the keeper trimmed the wick", 1, 10.0, 14.0, 6, 0),
+        Chunk("the ship struck the outer shoal", 2, 20.0, 24.0, 7, 1),
+    ]
+    index = build_index(chunks, embedder.encode([c.text for c in chunks]), embedder.model_name)
+    return build_query_graph(embedder, lambda book_id: index)

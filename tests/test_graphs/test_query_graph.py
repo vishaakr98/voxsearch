@@ -1,0 +1,105 @@
+import operator
+from typing import get_type_hints
+
+from langgraph.graph import END, START, StateGraph
+
+from app.graphs.query_graph import EMPTY, FOUND, NO_CONTENT_MESSAGE, route_on_retrieval
+from app.graphs.states import QueryState, new_query_state
+
+
+def test_errors_field_declares_an_accumulating_reducer():
+    hints = get_type_hints(QueryState, include_extras=True)
+    assert operator.add in hints["errors"].__metadata__
+
+
+def test_errors_actually_accumulate_across_nodes():
+    """Guards the reducer behaviourally: `from __future__ import annotations` turns the
+    annotation into a string, so a reducer that LangGraph failed to resolve would silently
+    overwrite instead of appending."""
+    graph = StateGraph(QueryState)
+    graph.add_node("first", lambda state: {"errors": ["one"]})
+    graph.add_node("second", lambda state: {"errors": ["two"]})
+    graph.add_edge(START, "first")
+    graph.add_edge("first", "second")
+    graph.add_edge("second", END)
+
+    final = graph.compile().invoke(new_query_state("q", "b"))
+    assert final["errors"] == ["one", "two"]
+
+
+def test_new_state_seeds_counters_and_errors():
+    state = new_query_state("q", "b")
+    assert state["errors"] == []
+    assert state["requery_count"] == 0
+    assert state["retry_count"] == 0
+
+
+def test_router_reads_only_state():
+    assert route_on_retrieval({"retrieved_chunks": [{"text": "x"}]}) == FOUND
+    assert route_on_retrieval({"retrieved_chunks": []}) == EMPTY
+    assert route_on_retrieval({}) == EMPTY
+
+
+def test_graph_exposes_the_expected_nodes(query_graph):
+    nodes = set(query_graph.get_graph().nodes)
+    assert {"analyse_query", "spoiler_filter", "faiss_search", "no_content"} <= nodes
+
+
+def test_end_to_end_populates_analysis_and_results(query_graph):
+    final = query_graph.invoke(new_query_state("Who was the keeper?", "kessel-point"))
+
+    assert final["query_type"] == "factual"
+    assert final["query_scope"] == "narrow"
+    assert final["top_k"] == 3
+    assert len(final["retrieved_chunks"]) == 3
+    assert final["permitted_cutoff"] == final["total_chunks"]
+    assert "answer" not in final
+
+
+def test_summary_query_retrieves_more_widely(query_graph):
+    narrow = query_graph.invoke(new_query_state("Who was the keeper?", "kessel-point"))
+    broad = query_graph.invoke(new_query_state("Summarise the whole book", "kessel-point"))
+    assert len(broad["retrieved_chunks"]) > len(narrow["retrieved_chunks"])
+
+
+def test_retrieved_chunks_are_ranked_by_score(query_graph):
+    final = query_graph.invoke(new_query_state("what happened to the ship?", "kessel-point"))
+    scores = [hit["score"] for hit in final["retrieved_chunks"]]
+    assert scores == sorted(scores, reverse=True)
+
+
+def test_spoiler_filter_flows_through_the_graph(query_graph):
+    final = query_graph.invoke(
+        new_query_state("what happened to the Marianne?", "kessel-point", until_chapter=1)
+    )
+    assert final["retrieved_chunks"]
+    assert all(hit["chapter_id"] == 1 for hit in final["retrieved_chunks"])
+    assert not any("Marianne" in hit["text"] for hit in final["retrieved_chunks"])
+
+
+def test_no_permitted_content_routes_to_the_terminal_branch(late_start_graph):
+    final = late_start_graph.invoke(
+        new_query_state("anything at all", "late-start", until_time_seconds=5.0)
+    )
+    assert final["permitted_cutoff"] == 0
+    assert final["retrieved_chunks"] == []
+    assert final["answer"] == NO_CONTENT_MESSAGE
+    assert final["audio_references"] == []
+    assert final["errors"]
+
+
+def test_zero_progress_means_no_filter_not_no_access(late_start_graph):
+    """The spec overloads 0 as "unset", so a listener at position 0 sees the whole book
+    rather than nothing. Documented here because the sentinel collides with a meaningful
+    value and the behaviour is surprising."""
+    final = late_start_graph.invoke(
+        new_query_state("the keeper", "late-start", until_chapter=0, until_time_seconds=0.0)
+    )
+    assert final["permitted_cutoff"] == final["total_chunks"]
+    assert final["retrieved_chunks"]
+
+
+def test_streaming_yields_one_update_per_node(query_graph):
+    steps = list(query_graph.stream(new_query_state("Who was the keeper?", "kessel-point")))
+    visited = [name for step in steps for name in step]
+    assert visited == ["analyse_query", "spoiler_filter", "faiss_search"]

@@ -176,8 +176,9 @@ Under active development.
 | Embedding generation | Implemented |
 | FAISS index, persistence, spoiler-filtered search | Implemented |
 | Configuration | Implemented |
+| LangGraph query pipeline (retrieval path) | Implemented |
+| Query classification | Implemented, rule-based; LLM version planned |
 | Evaluation harness | Next |
-| LangGraph query pipeline | Planned |
 | Agentic quality gates and self-check | Planned |
 | Audio transcription | Planned |
 | API, frontend, containers | Planned |

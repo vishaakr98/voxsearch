@@ -1,8 +1,13 @@
 from __future__ import annotations
 
 import re
+from typing import Literal
 
+from pydantic import BaseModel, Field
+
+from app.config import get_settings
 from app.graphs.states import QueryState
+from app.services.llm_service import LLM
 
 FACTUAL = "factual"
 ANALYTICAL = "analytical"
@@ -102,3 +107,62 @@ def analyse_query(state: QueryState) -> dict:
 
 def _matches(lowered: str, patterns: tuple[str, ...]) -> bool:
     return any(re.search(pattern, lowered) for pattern in patterns)
+
+
+LLM_SYSTEM_PROMPT = """You classify a question asked about an audio recording, to decide how
+widely to search it.
+
+query_type:
+- factual: asks for a specific fact, name, number or date
+- specific: asks for exact wording — a quote or verbatim line
+- analytical: asks why something happened, or about meaning, motive, or themes
+- summary: asks what happened over a span of the recording, such as a chapter or the whole book
+
+query_scope:
+- narrow: about one moment, scene, or fact
+- broad: about a chapter, a whole recording, a character across time, or a theme
+
+The hardest distinction: "what happened to <person or thing>" is factual and narrow, because it
+asks about one subject. "What happened in chapter three" is summary and broad, because it asks
+about a span. Both begin the same way; the object decides.
+
+Give your reasoning in one short sentence first, then the labels."""
+
+
+class QueryClassification(BaseModel):
+    # `reason` is declared first deliberately: schema-constrained decoding generates fields in
+    # declaration order, so reasoning is produced before the labels rather than rationalised
+    # after them.
+    reason: str = Field(description="one sentence on what the question is asking for")
+    query_type: Literal["factual", "analytical", "summary", "specific"]
+    query_scope: Literal["narrow", "broad"]
+
+
+def make_query_analysis(llm: LLM | None = None, enabled: bool | None = None):
+    """Classifies the query, by LLM if enabled and available, otherwise by rules.
+
+    The rule-based classifier scores 0.92 on the eval set at zero latency, so the LLM version is
+    off by default: it has to beat that to be worth ~2.5s per query. The rules also remain the
+    fallback, so an unreachable or confused model degrades to a known-good baseline rather than
+    to nothing.
+    """
+
+    def query_analysis(state: QueryState) -> dict:
+        settings = get_settings()
+        active = settings.enable_llm_query_analysis if enabled is None else enabled
+        if not active or llm is None:
+            return analyse_query(state)
+
+        result = llm.structured(f"Question: {state['query']}", QueryClassification, LLM_SYSTEM_PROMPT)
+        if result is None:
+            fallback = analyse_query(state)
+            fallback["errors"] = ["llm query analysis unavailable; used rule-based classifier"]
+            return fallback
+
+        return {
+            "query_type": result.query_type,
+            "query_scope": result.query_scope,
+            "top_k": TOP_K.get((result.query_type, result.query_scope), DEFAULT_TOP_K),
+        }
+
+    return query_analysis

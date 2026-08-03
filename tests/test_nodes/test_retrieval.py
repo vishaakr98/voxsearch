@@ -116,3 +116,50 @@ def test_search_applies_the_spoiler_filter(embedder, index_provider):
     hits = node(state)["retrieved_chunks"]
     assert hits
     assert all(hit["chapter_id"] == 1 for hit in hits)
+
+
+def test_llm_classification_used_when_enabled():
+    from app.nodes.retrieval.query_analysis import QueryClassification, make_query_analysis
+    from tests.conftest import ScriptedLLM
+
+    llm = ScriptedLLM(
+        handlers={
+            "QueryClassification": QueryClassification(
+                reason="asks about a whole chapter", query_type=SUMMARY, query_scope=BROAD
+            )
+        }
+    )
+    update = make_query_analysis(llm, enabled=True)(new_query_state("anything at all", "b"))
+    assert update["query_type"] == SUMMARY
+    assert update["top_k"] == TOP_K[(SUMMARY, BROAD)]
+
+
+def test_rules_used_when_llm_disabled():
+    from app.nodes.retrieval.query_analysis import make_query_analysis
+    from tests.conftest import ScriptedLLM
+
+    llm = ScriptedLLM()
+    update = make_query_analysis(llm, enabled=False)(new_query_state("Who was the keeper?", "b"))
+    assert update["query_type"] == FACTUAL
+    assert llm.schemas == []
+
+
+def test_falls_back_to_rules_when_the_model_fails():
+    """A confused or unreachable model degrades to a classifier that scores 0.92, not to nothing."""
+    from app.nodes.retrieval.query_analysis import make_query_analysis
+    from app.services.llm_service import NullLLM
+
+    update = make_query_analysis(NullLLM(), enabled=True)(
+        new_query_state("Summarise the whole book", "b")
+    )
+    assert update["query_type"] == SUMMARY
+    assert update["errors"]
+
+
+def test_reason_field_is_declared_before_the_labels():
+    """Constrained decoding generates fields in declaration order, so `reason` first yields
+    chain-of-thought before the model commits to a label."""
+    from app.nodes.retrieval.query_analysis import QueryClassification
+
+    fields = list(QueryClassification.model_fields)
+    assert fields.index("reason") < fields.index("query_type")

@@ -94,13 +94,14 @@ def format_ablation(baseline: EvalResult, treatment: EvalResult) -> str:
     row("nDCG@5", baseline.ndcg_at_5, treatment.ndcg_at_5)
     row("seconds/query", baseline.mean_seconds, treatment.mean_seconds)
 
-    verdict = (
-        "re-ranking improved ranking"
-        if treatment.mrr > baseline.mrr
-        else "re-ranking did not improve ranking"
-    )
+    row("classifier acc", baseline.classifier_accuracy, treatment.classifier_accuracy)
+
+    better = treatment.mrr > baseline.mrr or treatment.classifier_accuracy > baseline.classifier_accuracy
     cost = treatment.mean_seconds - baseline.mean_seconds
-    lines.append(f"\nverdict: {verdict}, at +{cost:.1f}s per query")
+    lines.append(
+        f"\nverdict: {'improved' if better else 'did not improve'} on the measured metrics, "
+        f"at {cost:+.1f}s per query"
+    )
     return "\n".join(lines)
 
 
@@ -153,6 +154,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="run each config with and without LLM re-ranking and report the delta",
     )
+    parser.add_argument(
+        "--ablate-analysis",
+        action="store_true",
+        help="run each config with and without LLM query classification and report the delta",
+    )
     args = parser.parse_args(argv)
 
     dataset = load_dataset(args.dataset)
@@ -170,12 +176,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         "overlap_ratio": [float(v) for v in args.overlap_ratios.split(",")],
     }
     llm = None
-    if args.ablate_rerank:
+    if args.ablate_rerank or args.ablate_analysis:
         llm = get_llm()
         if not llm.available():
-            print("no LLM reachable; cannot ablate re-ranking")
+            print("no LLM reachable; cannot run an ablation")
             return 1
-        axes["rerank"] = [False, True]
+        if args.ablate_rerank:
+            axes["rerank"] = [False, True]
+        if args.ablate_analysis:
+            axes["llm_analysis"] = [False, True]
 
     configs = grid(**axes)
     results = sweep(segments, dataset, configs, llm=llm)
@@ -188,9 +197,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"  - {question}")
 
     if args.ablate_rerank:
-        for baseline, treatment in pair_by_rerank(results):
+        for baseline, treatment in pair_by(results, "rerank"):
             print()
             print(format_ablation(baseline, treatment))
+    if args.ablate_analysis:
+        for baseline, treatment in pair_by(results, "llm_analysis"):
+            print()
+            print(format_ablation(baseline, treatment))
+            print(format_misclassifications(baseline))
+            print(format_misclassifications(treatment))
 
     if args.failures:
         print()
@@ -200,19 +215,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
-def pair_by_rerank(results: Sequence[EvalResult]) -> list[tuple[EvalResult, EvalResult]]:
-    """Matches each no-rerank result with its rerank twin, so the delta isolates that one change."""
-    without = {
-        (r.config.chunk_size, r.config.overlap_ratio): r for r in results if not r.config.rerank
-    }
-    pairs = []
-    for result in results:
-        if not result.config.rerank:
-            continue
-        key = (result.config.chunk_size, result.config.overlap_ratio)
-        if key in without:
-            pairs.append((without[key], result))
-    return pairs
+def pair_by(results: Sequence[EvalResult], flag: str) -> list[tuple[EvalResult, EvalResult]]:
+    """Matches each result with its twin differing only in `flag`, so the delta isolates it."""
+
+    def key(result):
+        config = result.config
+        return tuple(
+            getattr(config, name)
+            for name in ("chunk_size", "overlap_ratio", "rerank", "llm_analysis")
+            if name != flag
+        )
+
+    without = {key(r): r for r in results if not getattr(r.config, flag)}
+    return [
+        (without[key(r)], r)
+        for r in results
+        if getattr(r.config, flag) and key(r) in without
+    ]
 
 
 if __name__ == "__main__":

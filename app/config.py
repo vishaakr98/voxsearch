@@ -34,6 +34,8 @@ class Settings(BaseSettings):
     max_requeries: int = 2
     requery_top_k_increment: int = 5
 
+    # Off until it beats the rule-based classifier, which scores 0.92 on the eval set for free.
+    enable_llm_query_analysis: bool = False
     enable_self_check: bool = True
     max_answer_retries: int = 2
     min_citation_coverage: float = 0.5

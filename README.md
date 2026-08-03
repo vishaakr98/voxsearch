@@ -229,8 +229,8 @@ Under active development.
 | Requery loop with retry cap | Implemented |
 | LLM relevance re-ranking | Implemented but **disabled by default** — ablation measured it as harmful (see below) |
 | Self-check and answer-quality retry loop | Implemented |
-| LLM query classification (vs the rule-based baseline) | Next |
-| Audio transcription | Planned |
+| LLM query classification | Implemented but **disabled by default** — matched the rule-based baseline exactly, at +3.2s |
+| Audio transcription | Next |
 | API, frontend, containers | Planned |
 
 Ingestion currently accepts Whisper-shaped segment data; the transcription front-end that

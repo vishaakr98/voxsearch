@@ -7,7 +7,7 @@ from typing import Sequence
 from app.nodes.chunking.chunk import Chunk, Chunker, Segment
 from app.nodes.embedding.embed import Embedder
 from app.nodes.retrieval.faiss_search import hit_to_dict
-from app.nodes.retrieval.query_analysis import analyse_query
+from app.nodes.retrieval.query_analysis import analyse_query, make_query_analysis
 from app.nodes.retrieval.relevance_score import make_relevance_score
 from app.services.faiss_service import build_index
 from app.services.llm_service import LLM
@@ -24,13 +24,18 @@ class EvalConfig:
     overlap_ratio: float = 0.20
     embedding_model: str = "all-MiniLM-L6-v2"
     rerank: bool = False
+    llm_analysis: bool = False
 
     @property
     def overlap_tokens(self) -> int:
         return int(self.chunk_size * self.overlap_ratio)
 
     def label(self) -> str:
-        suffix = " +rerank" if self.rerank else ""
+        suffix = ""
+        if self.rerank:
+            suffix += " +rerank"
+        if self.llm_analysis:
+            suffix += " +llm-clf"
         return f"size={self.chunk_size} ov={self.overlap_ratio:.2f}{suffix}"
 
 
@@ -95,14 +100,17 @@ def evaluate_question(
     index,
     embedder: Embedder,
     reranker=None,
+    analyser=None,
 ) -> tuple[QuestionOutcome, list[bool]]:
     """Measures the ranking the pipeline would actually hand the generator.
 
     With a reranker, that is the post-filter ordering — including chunks it discarded, whose
     loss shows up as a lower hit@k. That is the point: over-filtering has to be visible.
     """
-    analysis = analyse_query({"query": question.question})  # type: ignore[arg-type]
+    analyser = analyser or analyse_query
+    # Timing spans classification too, so an ablation of the classifier sees its cost.
     started = perf_counter()
+    analysis = analyser({"query": question.question})  # type: ignore[arg-type]
     hits = index.search(embedder.encode([question.question])[0], top_k=RETRIEVE_DEPTH)
     ranked = [hit_to_dict(hit) for hit in hits]
 
@@ -139,18 +147,23 @@ def run_eval(
 ) -> EvalResult:
     if config.rerank and llm is None:
         raise ValueError("config.rerank is set but no llm was supplied")
+    if config.llm_analysis and llm is None:
+        raise ValueError("config.llm_analysis is set but no llm was supplied")
 
     chunks, index = build_corpus(segments, config, embedder)
     # enabled=True explicitly: re-ranking is disabled in global config, and the ablation must
     # be able to turn it on regardless of what production defaults to.
     reranker = make_relevance_score(llm, enabled=True) if config.rerank and llm else None
+    analyser = make_query_analysis(llm, enabled=True) if config.llm_analysis and llm else None
 
     outcomes: list[QuestionOutcome] = []
     relevance_lists: list[list[bool]] = []
     unanswerable: list[str] = []
 
     for question in dataset.questions:
-        outcome, relevances = evaluate_question(question, chunks, index, embedder, reranker)
+        outcome, relevances = evaluate_question(
+            question, chunks, index, embedder, reranker, analyser
+        )
         if outcome.total_relevant == 0:
             unanswerable.append(question.question)
             continue

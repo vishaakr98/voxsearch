@@ -9,7 +9,7 @@ from app.nodes.generation.context_assembly import make_context_assembly
 from app.nodes.generation.generate import make_generate
 from app.nodes.generation.self_check import make_self_check
 from app.nodes.retrieval.faiss_search import make_faiss_search
-from app.nodes.retrieval.query_analysis import analyse_query
+from app.nodes.retrieval.query_analysis import make_query_analysis
 from app.nodes.retrieval.relevance_score import make_relevance_score
 from app.nodes.retrieval.requery import make_requery
 from app.nodes.retrieval.spoiler_filter import IndexProvider, make_spoiler_filter
@@ -104,6 +104,7 @@ def build_query_graph(
     llm: LLM | None = None,
     rerank: bool | None = None,
     self_check: bool | None = None,
+    llm_analysis: bool | None = None,
 ):
     """Compiles the query pipeline.
 
@@ -118,7 +119,7 @@ def build_query_graph(
 
     graph = StateGraph(QueryState)
 
-    graph.add_node("analyse_query", analyse_query)
+    graph.add_node("analyse_query", make_query_analysis(llm, enabled=llm_analysis))
     graph.add_node("spoiler_filter", make_spoiler_filter(index_provider))
     graph.add_node("faiss_search", make_faiss_search(embedder, index_provider))
     graph.add_node("score_relevance", make_relevance_score(llm, enabled=rerank))

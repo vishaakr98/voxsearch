@@ -113,11 +113,11 @@ def test_grid_can_expand_the_rerank_axis():
 
 
 def test_pairing_matches_each_arm_to_its_twin(kessel_segments, dataset, embedder, scripted_llm):
-    from evaluation.sweep import pair_by_rerank
+    from evaluation.sweep import pair_by
 
     configs = grid(chunk_size=[64], overlap_ratio=[0.2], rerank=[False, True])
     results = [run_eval(kessel_segments, dataset, c, embedder, llm=scripted_llm) for c in configs]
-    pairs = pair_by_rerank(results)
+    pairs = pair_by(results, "rerank")
 
     assert len(pairs) == 1
     baseline, treatment = pairs[0]

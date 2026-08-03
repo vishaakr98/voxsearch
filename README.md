@@ -1,90 +1,134 @@
 # VoxSearch
 
-Agentic RAG engine for audio content. Upload an audiobook, podcast, lecture, or interview;
-VoxSearch transcribes it, indexes it, and answers natural-language questions about it with
-citations back to the exact chapter and timestamp.
+Agentic RAG engine for audio content. Give it a transcript with timestamps and it indexes the
+recording, then answers natural-language questions with citations back to the exact chapter and
+timestamp.
 
 Runs entirely locally — no cloud services, no API keys, no per-query cost.
+
+**Work in progress.** The retrieval and answering pipeline is built and tested. Audio
+transcription is not yet wired up, so ingestion currently accepts Whisper-shaped segment data
+rather than an audio file. See [Status](#status) for what exists.
 
 ## Two things that make it more than a RAG demo
 
 **Spoiler-aware retrieval.** Answers can be restricted to the portion of the audio a
 listener has actually reached. Pass `until_chapter` or `until_time_seconds` and retrieval
 never surfaces content from beyond that point — useful for fiction, serialized podcasts, and
-course material released on a schedule.
+course material released on a schedule. Implemented as a prefix range over the index, so
+filtering is exact and costs no measurable time.
 
-**Self-correcting pipelines.** Both the ingestion and query workflows validate their own
-output and route to remediation when a check fails, rather than passing bad data downstream.
-A poor transcription triggers re-transcription with different model architectures; collapsed
-embeddings trigger re-chunking; insufficient retrieval triggers query rewriting; an
-ungrounded answer is caught before it reaches the user. Every loop is retry-capped.
+**Components are measured, not assumed.** Every stage that costs latency has to earn it against
+an evaluation harness, and two of the four language-model stages were **switched off after
+measurement showed they did not pay** — one of them made retrieval materially worse. The
+architecture below reflects what survived that, not what seemed reasonable to build.
 
 ## Stack
 
-| Component | Tool |
-|---|---|
-| Orchestration | LangGraph (stateful graphs, conditional routing) |
-| LLM | Ollama — Llama 3 / Mistral, local |
-| Transcription | Faster-Whisper, with OpenAI Whisper + Wav2Vec2 for cross-validation |
-| Embeddings | Sentence-Transformers (`all-MiniLM-L6-v2`, 384-dim) |
-| Vector search | FAISS |
-| NER | spaCy |
-| Metadata | SQLite |
-| API | FastAPI |
-| Frontend | Streamlit |
-| Experiment tracking | MLflow |
-| Packaging | Docker Compose |
+| Component | Tool | State |
+|---|---|---|
+| Orchestration | LangGraph (stateful graphs, conditional routing) | in use |
+| LLM | Ollama — Llama 3, local | in use |
+| Embeddings | Sentence-Transformers (`all-MiniLM-L6-v2`, 384-dim) | in use |
+| Vector search | FAISS (`IndexFlatIP`, exact) | in use |
+| Transcription | Faster-Whisper, with Whisper + Wav2Vec2 for cross-validation | planned |
+| NER | spaCy | planned |
+| Metadata | SQLite | planned |
+| API | FastAPI | planned |
+| Frontend | Streamlit | planned |
+| Experiment tracking | MLflow | planned |
+| Packaging | Docker Compose | planned |
 
 ## Architecture
 
-Two LangGraph state machines. Diamonds are conditional edges; every retry loop is capped at
-2 attempts before proceeding with the best available result.
+`-<>` marks a conditional edge. Every retry loop is capped at 2 attempts before proceeding with
+the best available result.
 
-### Ingestion
-
-```
-audio -> transcribe -> validate quality -<> chunk -> embed -> quality gate -<> store
-                            |                                      |
-                            v                                      v
-                    cross-model retry                        remediate
-                 (Whisper, Wav2Vec2; keep best)        (re-chunk / swap model)
-```
-
-Chunks carry `chapter_id`, `start_time`, `end_time`, and extracted entities. Embedding
-quality gates check vector dimensions, pairwise similarity range, distributional diversity,
-and whether chapter centroids are separable.
-
-### Query
+### Ingestion — built
 
 ```
-question -> analyse -> spoiler filter -> FAISS search -> score relevance -<> assemble -> generate -> self-check -<> answer
-                                              ^                 |                                        |
-                                              |                 v                                        v
-                                              +---------- rewrite query                          retry with feedback
+segments -> chunk -> embed -> build index -> persist
 ```
 
-Query analysis classifies type (factual / analytical / summary / specific) and scope, which
-sets `top_k` — 3 for a narrow factual lookup, up to 15 for a chapter summary. An LLM then
-scores each retrieved chunk for relevance and discards weak matches before generation.
+Chunking is token-aware against the embedding model's own tokenizer, splits hard at chapter
+boundaries and at silence gaps, and maps each chunk back to the source segments for its
+timestamps. Chunks carry `chapter_id`, `start_time`, `end_time`, and token count.
+
+### Ingestion — planned
+
+```
+audio -> transcribe -> validate quality -<> [chunk -> embed] -> quality gate -<> store
+                            |                                        |
+                            v                                        v
+                    cross-model retry                          remediate
+                 (Whisper, Wav2Vec2; keep best)          (re-chunk / swap model)
+```
+
+Transcription, entity extraction, and the embedding quality gates are not implemented. Note that
+the transcription gate cannot use WER or ROUGE-L as originally specified — both need a reference
+transcript, which does not exist for a user upload — so it will use Whisper's own confidence
+signals, repetition heuristics, and cross-model agreement instead.
+
+### Query — built
+
+```
+question -> classify -> spoiler filter -> FAISS search -> [score relevance] -<> assemble -> generate -> self-check -<> answer
+                                                ^                  |                                        |
+                                                |                  v                                        v
+                                                +----------- rewrite query                          retry with feedback
+                                                             (max 2)                                 (max 2, then disclaim)
+```
+
+Query classification decides type (factual / analytical / summary / specific) and scope, which
+sets `top_k` — 3 for a narrow factual lookup, up to 15 for a chapter summary. It is **rule-based**;
+an LLM classifier exists but is disabled, having matched the rules exactly at +3.2s per query.
+
+`[score relevance]` is **disabled by default** and passes chunks through untouched. It is retained
+behind a config flag because the reasoning for it is sound and a different judge model may
+vindicate it, but with an 8B local model an ablation measured it as harmful — see
+[Notable design decisions](#notable-design-decisions).
+
+If retrieval yields too little, the query is rewritten and searched again, up to twice. The
+rewrite is stored separately from the user's question so the answer still addresses what was
+actually asked. If the self-check rejects an answer, generation is retried with specific feedback,
+up to twice, after which the answer is returned with a caveat rather than discarded.
 
 ## Project layout
 
 ```
 app/
-  config.py                  env-driven settings and thresholds
+  config.py                       env-driven settings and thresholds
+  graphs/
+    states.py                     QueryState, with an accumulating errors reducer
+    query_graph.py                node wiring, routers, retry caps
   nodes/
-    transcription/           transcribe, validate, cross-model comparison
-    chunking/                token-aware chunking, NER, chapter detection
-    embedding/               embedding generation, quality checks, remediation
-    retrieval/               query analysis, spoiler filter, FAISS search, re-ranking
-    generation/              context assembly, answer generation, self-check
-  graphs/                    LangGraph definitions and shared state
-  services/                  FAISS, SQLite, MLflow, job tracking
-  api/                       routes and schemas
-frontend/                    Streamlit app
-data/fixtures/               synthetic transcript for tests
-tests/
+    chunking/chunk.py             token-aware chunking with timestamp mapping
+    embedding/embed.py            batched encoding, token-budget assertion
+    retrieval/
+      query_analysis.py           rule-based and LLM classification
+      spoiler_filter.py           listener progress -> index prefix cutoff
+      faiss_search.py             query embedding and filtered search
+      relevance_score.py          LLM re-ranking (disabled by default)
+      requery.py                  query rewriting for the retry loop
+    generation/
+      context_assembly.py         ordering, deduplication, budget trimming
+      generate.py                 answer generation with fallback
+      self_check.py               citation, spoiler, coverage, grounding checks
+  services/
+    faiss_service.py              index build, persistence, range-filtered search
+    llm_service.py                Ollama client, schema-constrained output, NullLLM
+evaluation/
+  metrics.py                      hit@k, recall@k, MRR, nDCG, random baseline
+  dataset.py                      time-anchored ground truth and validation
+  runner.py                       one configuration -> one result
+  sweep.py                        parameter grid, ablations, CLI
+  datasets/                       labelled question sets
+data/fixtures/                    synthetic transcript for tests
+tests/                            209 tests, no model download required
 ```
+
+Planned and not yet present: `app/nodes/transcription/`, `app/api/`, `frontend/`, and the SQLite,
+MLflow, and job-tracking services.
 
 ## Getting started
 
@@ -222,19 +266,25 @@ Under active development.
 | Embedding generation | Implemented |
 | FAISS index, persistence, spoiler-filtered search | Implemented |
 | Configuration | Implemented |
-| LangGraph query pipeline (retrieval path) | Implemented |
-| Query classification | Implemented, rule-based; LLM version planned |
-| Retrieval evaluation harness | Implemented; needs a book-length corpus to give trustworthy absolute scores |
+| LangGraph query pipeline | Implemented |
+| Retrieval evaluation harness, with ablation support | Implemented; needs a book-length corpus to give trustworthy absolute scores |
 | Context assembly and answer generation | Implemented |
 | Requery loop with retry cap | Implemented |
 | LLM relevance re-ranking | Implemented but **disabled by default** — ablation measured it as harmful (see below) |
 | Self-check and answer-quality retry loop | Implemented |
 | LLM query classification | Implemented but **disabled by default** — matched the rule-based baseline exactly, at +3.2s |
-| Audio transcription | Next |
-| API, frontend, containers | Planned |
+| Rule-based query classification | Implemented |
+| Audio transcription and chapter detection | Next |
+| Ingestion quality gates and NER | Planned |
+| API, frontend, containers, experiment tracking | Planned |
 
 Ingestion currently accepts Whisper-shaped segment data; the transcription front-end that
-produces it is not yet wired up.
+produces it is not yet wired up. There is no HTTP interface — the pipeline is driven from Python.
+
+Measured on an Apple M3: a query takes 2–3 seconds when the answer passes self-check on the first
+attempt, and 18–33 seconds when it needs a retry. That exceeds the 15-second target the original
+specification set, and the cause is the number of sequential model calls rather than any one of
+them.
 
 ## Testing
 
@@ -242,6 +292,29 @@ produces it is not yet wired up.
 .venv/bin/python -m pytest tests/ -q
 ```
 
-Tests run against `data/fixtures/kessel_point.json`, a synthetic three-chapter transcript
-with known timestamps, so chunk boundaries, chapter isolation, and timestamp mapping can be
-asserted exactly without requiring audio or model downloads beyond the tokenizer.
+209 tests, about three seconds, **no language model required**. Tests run against
+`data/fixtures/kessel_point.json`, a synthetic three-chapter transcript with known timestamps, so
+chunk boundaries, chapter isolation, and timestamp mapping can be asserted exactly without audio.
+
+Language-model stages are exercised through a scripted stand-in that returns canned output and
+records the prompts it was given — which is how a test can assert that the assembled context
+actually reached the model, rather than merely that an answer came back. Running the suite
+therefore needs no 4.7 GB download.
+
+### Evaluating retrieval
+
+```bash
+python -m evaluation.sweep --chunk-sizes 128,192,254 --failures
+python -m evaluation.sweep --chunk-sizes 64 --ablate-rerank      # needs Ollama
+python -m evaluation.sweep --chunk-sizes 64 --ablate-analysis    # needs Ollama
+```
+
+The ablation flags run each configuration with and without a component, holding everything else
+fixed, and report the quality delta beside the latency cost. This is how both disabled stages came
+to be disabled.
+
+Absolute scores on the bundled dataset are **not** trustworthy: 12 questions over a 17-chunk
+corpus means retrieving 5 covers a large fraction of everything, so the random baseline printed
+next to each score is high. Relative comparisons within one corpus size are meaningful; comparing
+across chunk sizes is not, because changing chunk size changes corpus size and therefore the
+baseline itself.

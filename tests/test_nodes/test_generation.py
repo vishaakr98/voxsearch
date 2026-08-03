@@ -177,3 +177,30 @@ def test_generate_without_context_reports_an_error_not_an_invented_answer(script
     assert UNAVAILABLE_NOTICE in update["answer"]
     assert update["errors"]
     assert scripted_llm.prompts == [], "the model must not be called without context"
+
+
+def test_retry_prompt_carries_feedback_and_suppresses_commentary():
+    """Without the suppression clause the model narrates the correction into the answer the
+    user reads ("Note: I did not include...")."""
+    state = new_query_state("q", "b")
+    state["assembled_context"] = "ctx"
+    state["retry_count"] = 1
+    state["check_feedback"] = "These claims are not supported: he retired in May"
+    prompt = build_prompt(state)
+
+    assert "not supported" in prompt
+    assert "no commentary" in prompt
+
+
+def test_first_attempt_carries_no_feedback():
+    state = new_query_state("q", "b")
+    state["assembled_context"] = "ctx"
+    state["check_feedback"] = "stale feedback"
+    assert "stale feedback" not in build_prompt(state)
+
+
+def test_generated_flag_distinguishes_real_answers_from_fallbacks(scripted_llm):
+    state = new_query_state("q", "b")
+    state["assembled_context"] = "[ch1 0:12] text"
+    assert make_generate(scripted_llm)(state)["generated"] is True
+    assert make_generate(NullLLM())(state)["generated"] is False

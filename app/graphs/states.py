@@ -43,7 +43,10 @@ class QueryState(TypedDict):
     assembled_context: NotRequired[str]
     context_chunks: NotRequired[list[dict[str, Any]]]
     answer: NotRequired[str]
+    generated: NotRequired[bool]
     audio_references: NotRequired[list[dict[str, Any]]]
+    self_check_results: NotRequired[dict[str, Any]]
+    check_feedback: NotRequired[str]
 
     errors: Annotated[list[str], operator.add]
     requery_count: NotRequired[int]

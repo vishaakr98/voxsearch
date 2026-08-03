@@ -182,6 +182,23 @@ deliberate act rather than an oversight. A purpose-built cross-encoder may well 
 rather than discarding them, and an unavailable generator returns the excerpts themselves. A
 broken model degrades the answer; it does not empty the context or fail the request.
 
+**Answer verification is mostly deterministic.** The specification routes four self-checks through
+the language model; three of them are decidable in code from the answer text and the passages the
+model was shown. Citation markers are parsed and compared against the passages actually supplied,
+so a plausible-looking but invented citation is caught by set membership rather than by asking the
+model whether it made one up. Spoiler compliance is verified the same way. Citation coverage is
+measured per sentence rather than per answer, because a two-claim answer with a single citation
+satisfies "at least one citation" while leaving half of itself unattributed.
+
+Only grounding requires the model, and there its task is to *locate* the sentence supporting each
+claim rather than to rule on whether the answer is grounded — the quote is then verified against
+the context in code. Decomposing an answer into individually-evidenced claims catches a failure
+whole-answer checking cannot: two separately true facts welded into one false statement.
+
+**Retries regenerate rather than restart.** A failed self-check loops back to generation, not to
+query analysis, because the failures it detects are generation faults — one model call instead of
+four. After two attempts the answer is returned with an explicit caveat rather than discarded.
+
 **Retrieval parameters are measured, not assumed.** Chunk size, overlap ratio, `top_k`, and the
 relevance threshold are all configurable and tuned against a labelled evaluation set rather than
 inherited from defaults. Ground truth is anchored to **audio time spans rather than chunk ids**,
@@ -211,7 +228,8 @@ Under active development.
 | Context assembly and answer generation | Implemented |
 | Requery loop with retry cap | Implemented |
 | LLM relevance re-ranking | Implemented but **disabled by default** — ablation measured it as harmful (see below) |
-| Self-check and answer-quality loop | Next |
+| Self-check and answer-quality retry loop | Implemented |
+| LLM query classification (vs the rule-based baseline) | Next |
 | Audio transcription | Planned |
 | API, frontend, containers | Planned |
 

@@ -177,6 +177,7 @@ def test_streaming_yields_one_update_per_node(query_graph):
         "score_relevance",
         "context_assembly",
         "generate",
+        "self_check",
     ]
 
 
@@ -238,7 +239,9 @@ def test_requery_searches_the_rewrite_but_answers_the_original_question(embedder
     assert final["requery_count"] == 1
     assert final["requery_history"] == ["lamp keeper name"]
     assert final["answer"] == llm.completion
-    assert "Question: Who was the keeper?" in llm.prompts[-1], "generation sees the original"
+    assert any(
+        "Question: Who was the keeper?" in prompt for prompt in llm.prompts
+    ), "generation sees the original question, not the rewrite"
 
 
 def test_relevance_filtering_narrows_what_reaches_the_model(answering_graph):

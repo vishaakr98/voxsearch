@@ -34,6 +34,10 @@ class Settings(BaseSettings):
     max_requeries: int = 2
     requery_top_k_increment: int = 5
 
+    enable_self_check: bool = True
+    max_answer_retries: int = 2
+    min_citation_coverage: float = 0.5
+
     data_dir: Path = PROJECT_ROOT / "data"
     faiss_store_dir: Path = PROJECT_ROOT / "faiss_store"
 

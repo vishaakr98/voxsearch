@@ -7,6 +7,7 @@ from app.graphs.states import QueryState
 from app.nodes.embedding.embed import Embedder
 from app.nodes.generation.context_assembly import make_context_assembly
 from app.nodes.generation.generate import make_generate
+from app.nodes.generation.self_check import make_self_check
 from app.nodes.retrieval.faiss_search import make_faiss_search
 from app.nodes.retrieval.query_analysis import analyse_query
 from app.nodes.retrieval.relevance_score import make_relevance_score
@@ -24,6 +25,14 @@ EMPTY = "empty"
 ENOUGH = "enough"
 REQUERY = "requery"
 GIVE_UP = "give_up"
+ACCEPT = "accept"
+REGENERATE = "regenerate"
+DISCLAIM = "disclaim"
+
+DISCLAIMER = (
+    "Note: this answer could not be fully verified against the recording. "
+    "Treat the details as uncertain and check the cited passages."
+)
 
 
 def route_on_retrieval(state: QueryState) -> str:
@@ -46,6 +55,39 @@ def route_on_context(state: QueryState) -> str:
     return ENOUGH if relevant else GIVE_UP
 
 
+def route_on_answer(state: QueryState) -> str:
+    """Accepts, regenerates, or ships with a disclaimer.
+
+    Retries loop back to `generate` rather than to query analysis as the spec suggests: the
+    failures this check finds (unsupported claims, invented citations, thin citation coverage)
+    are generation faults, and regenerating costs one LLM call where re-running the pipeline
+    costs four. Retrieval was not the problem.
+    """
+    settings = get_settings()
+    results = state.get("self_check_results") or {}
+    if results.get("skipped") or results.get("passed"):
+        return ACCEPT
+    if state.get("retry_count", 0) < settings.max_answer_retries:
+        return REGENERATE
+    return DISCLAIM
+
+
+def bump_retry(state: QueryState) -> dict:
+    return {"retry_count": state.get("retry_count", 0) + 1}
+
+
+def disclaim(state: QueryState) -> dict:
+    """Ships the best available answer, flagged.
+
+    Refusing outright after two failed attempts would discard a partly-correct answer; asserting
+    it unqualified would misrepresent its reliability.
+    """
+    return {
+        "answer": f"{state.get('answer', '')}\n\n{DISCLAIMER}",
+        "errors": ["answer failed self-check after retries; returned with a disclaimer"],
+    }
+
+
 def no_content(state: QueryState) -> dict:
     """Terminal branch for a question the permitted region cannot answer.
 
@@ -61,6 +103,7 @@ def build_query_graph(
     index_provider: IndexProvider,
     llm: LLM | None = None,
     rerank: bool | None = None,
+    self_check: bool | None = None,
 ):
     """Compiles the query pipeline.
 
@@ -82,6 +125,9 @@ def build_query_graph(
     graph.add_node("requery", make_requery(llm))
     graph.add_node("context_assembly", make_context_assembly(count_tokens))
     graph.add_node("generate", make_generate(llm))
+    graph.add_node("self_check", make_self_check(llm, enabled=self_check))
+    graph.add_node("bump_retry", bump_retry)
+    graph.add_node("disclaim", disclaim)
     graph.add_node("no_content", no_content)
 
     graph.add_edge(START, "analyse_query")
@@ -97,7 +143,14 @@ def build_query_graph(
     )
     graph.add_edge("requery", "faiss_search")
     graph.add_edge("context_assembly", "generate")
-    graph.add_edge("generate", END)
+    graph.add_edge("generate", "self_check")
+    graph.add_conditional_edges(
+        "self_check",
+        route_on_answer,
+        {ACCEPT: END, REGENERATE: "bump_retry", DISCLAIM: "disclaim"},
+    )
+    graph.add_edge("bump_retry", "generate")
+    graph.add_edge("disclaim", END)
     graph.add_edge("no_content", END)
 
     return graph.compile()

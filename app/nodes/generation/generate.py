@@ -28,10 +28,20 @@ UNAVAILABLE_NOTICE = (
 
 def build_prompt(state: QueryState) -> str:
     style = STYLE.get(state.get("query_type", "factual"), STYLE["factual"])
-    return (
-        f"Excerpts:\n\n{state.get('assembled_context', '')}\n\n"
-        f"Question: {state['query']}\n\n{style}"
-    )
+    parts = [
+        f"Excerpts:\n\n{state.get('assembled_context', '')}",
+        f"Question: {state['query']}",
+        style,
+    ]
+    feedback = state.get("check_feedback")
+    if feedback and state.get("retry_count"):
+        # The closing instruction matters: without it the model narrates the correction
+        # ("Note: I did not include...") into the answer the user reads.
+        parts.append(
+            f"Corrections required: {feedback} "
+            "Return only the corrected answer, with no commentary about this instruction."
+        )
+    return "\n\n".join(parts)
 
 
 def fallback_answer(state: QueryState) -> str:
@@ -49,6 +59,7 @@ def make_generate(llm: LLM):
         if not state.get("assembled_context"):
             return {
                 "answer": fallback_answer(state),
+                "generated": False,
                 "errors": ["no context was assembled; returned excerpts instead"],
             }
 
@@ -56,8 +67,9 @@ def make_generate(llm: LLM):
         if not answer:
             return {
                 "answer": fallback_answer(state),
+                "generated": False,
                 "errors": ["generation unavailable; returned excerpts instead"],
             }
-        return {"answer": answer}
+        return {"answer": answer, "generated": True}
 
     return generate

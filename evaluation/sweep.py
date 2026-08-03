@@ -8,6 +8,7 @@ from typing import Iterable, Sequence
 
 from app.nodes.chunking.chunk import Segment
 from app.nodes.embedding.embed import Embedder
+from app.services.llm_service import LLM, get_llm
 from evaluation.dataset import DATASET_DIR, EvalDataset, load_dataset, validate_dataset
 from evaluation.runner import EvalConfig, EvalResult, run_eval
 
@@ -26,6 +27,7 @@ def sweep(
     segments: Sequence[Segment],
     dataset: EvalDataset,
     configs: Iterable[EvalConfig],
+    llm: LLM | None = None,
 ) -> list[EvalResult]:
     """Runs one evaluation per config, reusing the embedder whenever the model is unchanged.
 
@@ -37,7 +39,9 @@ def sweep(
     for config in configs:
         if config.embedding_model not in embedders:
             embedders[config.embedding_model] = Embedder(model_name=config.embedding_model)
-        results.append(run_eval(segments, dataset, config, embedders[config.embedding_model]))
+        results.append(
+            run_eval(segments, dataset, config, embedders[config.embedding_model], llm=llm)
+        )
     return results
 
 
@@ -54,19 +58,49 @@ def format_table(results: Sequence[EvalResult]) -> str:
     figure worth reading.
     """
     header = (
-        f"{'config':<24} {'chunks':>6} {'hit@1':>6} {'rand@1':>7} "
-        f"{'hit@5':>6} {'rand@5':>7} {'lift@5':>7} {'MRR':>6} {'P@5':>6} {'clf':>5}"
+        f"{'config':<26} {'chunks':>6} {'hit@1':>6} {'rand@1':>7} "
+        f"{'hit@5':>6} {'rand@5':>7} {'MRR':>6} {'P@5':>6} {'s/query':>8}"
     )
     lines = [header, "-" * len(header)]
     for result in results:
-        lift = result.hit_at[5] - result.random_hit_at[5]
         lines.append(
-            f"{result.config.label():<24} {result.corpus_chunks:>6} "
+            f"{result.config.label():<26} {result.corpus_chunks:>6} "
             f"{result.hit_at[1]:>6.2f} {result.random_hit_at[1]:>7.2f} "
-            f"{result.hit_at[5]:>6.2f} {result.random_hit_at[5]:>7.2f} {lift:>+7.2f} "
-            f"{result.mrr:>6.2f} {result.precision_at_5:>6.2f} "
-            f"{result.classifier_accuracy:>5.2f}"
+            f"{result.hit_at[5]:>6.2f} {result.random_hit_at[5]:>7.2f} "
+            f"{result.mrr:>6.2f} {result.precision_at_5:>6.2f} {result.mean_seconds:>8.2f}"
         )
+    return "\n".join(lines)
+
+
+def format_ablation(baseline: EvalResult, treatment: EvalResult) -> str:
+    """States the cost alongside the benefit, because a component that improves quality at
+    unacceptable latency is still the wrong choice."""
+    lines = [
+        f"ablation: {treatment.config.label()} vs {baseline.config.label()}",
+        f"{'metric':<14} {'without':>9} {'with':>9} {'delta':>9}",
+        "-" * 44,
+    ]
+
+    def row(name, before, after, fmt="{:>9.2f}"):
+        delta = after - before
+        lines.append(
+            f"{name:<14} {fmt.format(before)} {fmt.format(after)} {delta:>+9.2f}"
+        )
+
+    for k in (1, 3, 5):
+        row(f"hit@{k}", baseline.hit_at[k], treatment.hit_at[k])
+    row("MRR", baseline.mrr, treatment.mrr)
+    row("precision@5", baseline.precision_at_5, treatment.precision_at_5)
+    row("nDCG@5", baseline.ndcg_at_5, treatment.ndcg_at_5)
+    row("seconds/query", baseline.mean_seconds, treatment.mean_seconds)
+
+    verdict = (
+        "re-ranking improved ranking"
+        if treatment.mrr > baseline.mrr
+        else "re-ranking did not improve ranking"
+    )
+    cost = treatment.mean_seconds - baseline.mean_seconds
+    lines.append(f"\nverdict: {verdict}, at +{cost:.1f}s per query")
     return "\n".join(lines)
 
 
@@ -114,6 +148,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--chunk-sizes", default="128,192,254")
     parser.add_argument("--overlap-ratios", default="0.20")
     parser.add_argument("--failures", action="store_true", help="show per-question failures")
+    parser.add_argument(
+        "--ablate-rerank",
+        action="store_true",
+        help="run each config with and without LLM re-ranking and report the delta",
+    )
     args = parser.parse_args(argv)
 
     dataset = load_dataset(args.dataset)
@@ -126,11 +165,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"  - {problem}")
         return 1
 
-    configs = grid(
-        chunk_size=[int(v) for v in args.chunk_sizes.split(",")],
-        overlap_ratio=[float(v) for v in args.overlap_ratios.split(",")],
-    )
-    results = sweep(segments, dataset, configs)
+    axes = {
+        "chunk_size": [int(v) for v in args.chunk_sizes.split(",")],
+        "overlap_ratio": [float(v) for v in args.overlap_ratios.split(",")],
+    }
+    llm = None
+    if args.ablate_rerank:
+        llm = get_llm()
+        if not llm.available():
+            print("no LLM reachable; cannot ablate re-ranking")
+            return 1
+        axes["rerank"] = [False, True]
+
+    configs = grid(**axes)
+    results = sweep(segments, dataset, configs, llm=llm)
 
     print(f"{len(dataset.questions)} questions, book_id={dataset.book_id}\n")
     print(format_table(results))
@@ -138,12 +186,33 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("\nunanswerable (labelling bugs, excluded from scores):")
         for question in results[0].unanswerable:
             print(f"  - {question}")
+
+    if args.ablate_rerank:
+        for baseline, treatment in pair_by_rerank(results):
+            print()
+            print(format_ablation(baseline, treatment))
+
     if args.failures:
         print()
         print(format_failures(results[0]))
         print()
         print(format_misclassifications(results[0]))
     return 0
+
+
+def pair_by_rerank(results: Sequence[EvalResult]) -> list[tuple[EvalResult, EvalResult]]:
+    """Matches each no-rerank result with its rerank twin, so the delta isolates that one change."""
+    without = {
+        (r.config.chunk_size, r.config.overlap_ratio): r for r in results if not r.config.rerank
+    }
+    pairs = []
+    for result in results:
+        if not result.config.rerank:
+            continue
+        key = (result.config.chunk_size, result.config.overlap_ratio)
+        if key in without:
+            pairs.append((without[key], result))
+    return pairs
 
 
 if __name__ == "__main__":

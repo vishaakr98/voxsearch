@@ -169,6 +169,15 @@ checked against the excerpt in code; an unquotable claim is demoted. Judgements 
 rather than numeric (`answers` / `context` / `tangential` / `irrelevant`) because models are
 poorly calibrated on continuous scales, and the label-to-score mapping stays auditable.
 
+**LLM re-ranking is implemented and turned off, because it was measured rather than assumed.**
+Running the evaluation harness with and without it (`--ablate-rerank`), holding everything else
+fixed, made every metric worse: hit@1 0.75 → 0.50, MRR 0.88 → 0.61, and hit@5 1.00 → 0.75 —
+meaning the filter discarded the correct passage in a quarter of questions — while adding 14.4
+seconds per query. Precision fell too, so it was not trading recall for precision. The code
+remains behind a config flag with the measurement recorded beside it, so re-enabling is a
+deliberate act rather than an oversight. A purpose-built cross-encoder may well succeed where an
+8B generalist judge did not; that is a separate experiment.
+
 **Every LLM stage fails open.** An unavailable or malformed judgement keeps all retrieved chunks
 rather than discarding them, and an unavailable generator returns the excerpts themselves. A
 broken model degrades the answer; it does not empty the context or fail the request.
@@ -200,7 +209,8 @@ Under active development.
 | Query classification | Implemented, rule-based; LLM version planned |
 | Retrieval evaluation harness | Implemented; needs a book-length corpus to give trustworthy absolute scores |
 | Context assembly and answer generation | Implemented |
-| LLM relevance re-ranking and requery loop | Implemented; contribution not yet measured by ablation |
+| Requery loop with retry cap | Implemented |
+| LLM relevance re-ranking | Implemented but **disabled by default** — ablation measured it as harmful (see below) |
 | Self-check and answer-quality loop | Next |
 | Audio transcription | Planned |
 | API, frontend, containers | Planned |

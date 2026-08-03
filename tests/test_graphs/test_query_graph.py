@@ -193,7 +193,7 @@ def test_requery_loop_runs_and_terminates(embedder, index_provider):
             "RewrittenQuery": RewrittenQuery(query="broadened search terms"),
         }
     )
-    graph = build_query_graph(embedder, index_provider, llm=llm)
+    graph = build_query_graph(embedder, index_provider, llm=llm, rerank=True)
     steps = list(graph.stream(new_query_state("Who was the keeper?", "kessel-point")))
     visited = [name for step in steps for name in step]
 
@@ -230,7 +230,7 @@ def test_requery_searches_the_rewrite_but_answers_the_original_question(embedder
     llm = ScriptedLLM(
         handlers={"RelevanceVerdicts": judge, "RewrittenQuery": RewrittenQuery(query="lamp keeper name")}
     )
-    graph = build_query_graph(embedder, index_provider, llm=llm)
+    graph = build_query_graph(embedder, index_provider, llm=llm, rerank=True)
     final = graph.invoke(new_query_state("Who was the keeper?", "kessel-point"))
 
     assert final["search_query"] == "lamp keeper name"

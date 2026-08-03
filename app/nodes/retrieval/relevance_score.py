@@ -105,12 +105,20 @@ def score_batch(
     return scores
 
 
-def make_relevance_score(llm: LLM):
+def make_relevance_score(llm: LLM, enabled: bool | None = None):
     """Re-ranks retrieved chunks with the LLM and drops the weak ones.
 
-    Necessary because cosine similarity cannot tell an on-topic non-answer from an answer:
-    measured in Phase 1, a chunk scoring 0.577 was topically close and answered nothing, while
-    the correct chunk for another query ranked third.
+    The motivation is real: cosine similarity cannot tell an on-topic non-answer from an
+    answer, measured in Phase 1 at 0.577 for a chunk that answered nothing.
+
+    The measured result is that this does not help. Ablating it on the Kessel fixture with
+    llama3 8B moved hit@1 from 0.75 to 0.50, MRR from 0.88 to 0.61, and hit@5 from 1.00 to
+    0.75 — it discarded the correct chunk in a quarter of questions — while adding 14.4s per
+    query. So it is **disabled by default** and kept behind config for re-measurement with a
+    different judge model or a larger corpus.
+
+    When disabled, chunks pass through untouched and no model call is made, which keeps the
+    graph shape stable so the requery loop still routes on how much was retrieved.
 
     Fails open. If the model is unavailable or its verdicts are malformed, every chunk is kept
     unscored — losing the answer is worse than keeping some noise.
@@ -118,9 +126,12 @@ def make_relevance_score(llm: LLM):
 
     def relevance_score(state: QueryState) -> dict:
         settings = get_settings()
+        active = settings.enable_reranking if enabled is None else enabled
         chunks = list(state.get("retrieved_chunks") or [])
         if not chunks:
             return {"relevant_chunks": []}
+        if not active:
+            return {"relevant_chunks": chunks, "dropped_chunks": 0}
 
         query = state["query"]
         scores: dict[int, float] = {}

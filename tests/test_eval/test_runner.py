@@ -95,3 +95,61 @@ def test_failure_report_names_questions_or_says_none(result):
     report = format_failures(result)
     assert report.startswith("failures for")
     assert "none" in report or "answer at" in report
+
+
+def test_config_label_marks_the_rerank_arm():
+    assert "+rerank" in EvalConfig(rerank=True).label()
+    assert "+rerank" not in EvalConfig(rerank=False).label()
+
+
+def test_rerank_without_an_llm_is_a_configuration_error(kessel_segments, dataset, embedder):
+    with pytest.raises(ValueError, match="no llm was supplied"):
+        run_eval(kessel_segments, dataset, EvalConfig(chunk_size=64, rerank=True), embedder)
+
+
+def test_grid_can_expand_the_rerank_axis():
+    configs = grid(chunk_size=[64], overlap_ratio=[0.2], rerank=[False, True])
+    assert [c.rerank for c in configs] == [False, True]
+
+
+def test_pairing_matches_each_arm_to_its_twin(kessel_segments, dataset, embedder, scripted_llm):
+    from evaluation.sweep import pair_by_rerank
+
+    configs = grid(chunk_size=[64], overlap_ratio=[0.2], rerank=[False, True])
+    results = [run_eval(kessel_segments, dataset, c, embedder, llm=scripted_llm) for c in configs]
+    pairs = pair_by_rerank(results)
+
+    assert len(pairs) == 1
+    baseline, treatment = pairs[0]
+    assert baseline.config.rerank is False
+    assert treatment.config.rerank is True
+
+
+def test_ablation_report_states_both_benefit_and_cost(kessel_segments, dataset, embedder, scripted_llm):
+    from evaluation.sweep import format_ablation
+
+    baseline = run_eval(kessel_segments, dataset, EvalConfig(chunk_size=64), embedder)
+    treatment = run_eval(
+        kessel_segments, dataset, EvalConfig(chunk_size=64, rerank=True), embedder, llm=scripted_llm
+    )
+    report = format_ablation(baseline, treatment)
+
+    assert "hit@1" in report
+    assert "seconds/query" in report
+    assert "verdict:" in report
+
+
+def test_reranking_that_drops_the_answer_lowers_hit_at_k(kessel_segments, dataset, embedder):
+    """The ablation must be able to show harm, not just benefit — a filter that discards correct
+    chunks has to score worse, or the measurement is worthless."""
+    from tests.conftest import ScriptedLLM, label_every_excerpt
+
+    destructive = ScriptedLLM(handlers={"RelevanceVerdicts": label_every_excerpt("irrelevant")})
+    baseline = run_eval(kessel_segments, dataset, EvalConfig(chunk_size=64), embedder)
+    treatment = run_eval(
+        kessel_segments, dataset, EvalConfig(chunk_size=64, rerank=True), embedder, llm=destructive
+    )
+
+    assert baseline.hit_at[5] > 0
+    assert treatment.hit_at[5] == 0.0
+    assert treatment.mrr < baseline.mrr

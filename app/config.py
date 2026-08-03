@@ -24,6 +24,10 @@ class Settings(BaseSettings):
     llm_context_tokens: int = 8192
     llm_answer_reserve_tokens: int = 800
 
+    # Off by default: ablation on the Kessel fixture measured hit@1 0.75 -> 0.50 and
+    # MRR 0.88 -> 0.61 with llama3 8B, at +14.4s per query. Re-enable to re-measure with a
+    # different judge model or a larger corpus.
+    enable_reranking: bool = False
     relevance_threshold: float = 0.4
     relevance_batch_size: int = 12
     min_relevant_chunks: int = 2

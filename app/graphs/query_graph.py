@@ -60,6 +60,7 @@ def build_query_graph(
     embedder: Embedder,
     index_provider: IndexProvider,
     llm: LLM | None = None,
+    rerank: bool | None = None,
 ):
     """Compiles the query pipeline.
 
@@ -77,7 +78,7 @@ def build_query_graph(
     graph.add_node("analyse_query", analyse_query)
     graph.add_node("spoiler_filter", make_spoiler_filter(index_provider))
     graph.add_node("faiss_search", make_faiss_search(embedder, index_provider))
-    graph.add_node("score_relevance", make_relevance_score(llm))
+    graph.add_node("score_relevance", make_relevance_score(llm, enabled=rerank))
     graph.add_node("requery", make_requery(llm))
     graph.add_node("context_assembly", make_context_assembly(count_tokens))
     graph.add_node("generate", make_generate(llm))

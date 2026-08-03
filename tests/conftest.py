@@ -53,14 +53,16 @@ class ScriptedLLM:
     """Stand-in for a real model: returns canned output and records what it was asked.
 
     Lets every LLM node be tested deterministically and without a 4.7 GB download, which
-    keeps the suite fast and runnable in CI.
+    keeps the suite fast and runnable in CI. `handlers` maps a schema name to either a value
+    or a callable receiving the prompt, so one instance can serve several LLM nodes.
     """
 
-    def __init__(self, completion: str = "A canned answer. [ch1 0:12]", structured_result=None):
+    def __init__(self, completion: str = "A canned answer. [ch1 0:12]", handlers=None):
         self.completion = completion
-        self.structured_result = structured_result
+        self.handlers = handlers or {}
         self.prompts: list[str] = []
         self.systems: list[str] = []
+        self.schemas: list[str] = []
 
     def available(self) -> bool:
         return True
@@ -73,12 +75,36 @@ class ScriptedLLM:
     def structured(self, prompt: str, schema, system: str = ""):
         self.prompts.append(prompt)
         self.systems.append(system)
-        return self.structured_result
+        self.schemas.append(schema.__name__)
+        handler = self.handlers.get(schema.__name__)
+        if handler is None:
+            return None
+        return handler(prompt) if callable(handler) else handler
+
+
+def label_every_excerpt(label: str):
+    """Builds a RelevanceVerdicts handler that assigns one label to every excerpt in the prompt."""
+    from app.nodes.retrieval.relevance_score import ChunkVerdict, RelevanceVerdicts
+
+    def handler(prompt: str):
+        import re
+
+        indices = [int(m) for m in re.findall(r"^(\d+)\. ", prompt, flags=re.MULTILINE)]
+        excerpts = dict(re.findall(r"^(\d+)\. (.+)$", prompt, flags=re.MULTILINE))
+        return RelevanceVerdicts(
+            verdicts=[
+                ChunkVerdict(index=i, label=label, quote=excerpts.get(str(i), "") if label == "answers" else "")
+                for i in indices
+            ]
+        )
+
+    return handler
 
 
 @pytest.fixture
 def scripted_llm():
-    return ScriptedLLM()
+    """Answers, and judges every excerpt as directly answering, so the happy path flows."""
+    return ScriptedLLM(handlers={"RelevanceVerdicts": label_every_excerpt("answers")})
 
 
 @pytest.fixture(scope="session")

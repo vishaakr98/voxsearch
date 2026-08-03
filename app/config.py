@@ -24,6 +24,12 @@ class Settings(BaseSettings):
     llm_context_tokens: int = 8192
     llm_answer_reserve_tokens: int = 800
 
+    relevance_threshold: float = 0.4
+    relevance_batch_size: int = 12
+    min_relevant_chunks: int = 2
+    max_requeries: int = 2
+    requery_top_k_increment: int = 5
+
     data_dir: Path = PROJECT_ROOT / "data"
     faiss_store_dir: Path = PROJECT_ROOT / "faiss_store"
 

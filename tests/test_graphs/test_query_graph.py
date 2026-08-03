@@ -3,7 +3,16 @@ from typing import get_type_hints
 
 from langgraph.graph import END, START, StateGraph
 
-from app.graphs.query_graph import EMPTY, FOUND, NO_CONTENT_MESSAGE, route_on_retrieval
+from app.graphs.query_graph import (
+    EMPTY,
+    ENOUGH,
+    FOUND,
+    GIVE_UP,
+    NO_CONTENT_MESSAGE,
+    REQUERY,
+    route_on_context,
+    route_on_retrieval,
+)
 from app.graphs.states import QueryState, new_query_state
 from app.nodes.generation.generate import UNAVAILABLE_NOTICE
 
@@ -39,6 +48,25 @@ def test_router_reads_only_state():
     assert route_on_retrieval({"retrieved_chunks": [{"text": "x"}]}) == FOUND
     assert route_on_retrieval({"retrieved_chunks": []}) == EMPTY
     assert route_on_retrieval({}) == EMPTY
+
+
+def test_enough_relevant_chunks_proceeds_to_assembly():
+    assert route_on_context({"relevant_chunks": [{}, {}]}) == ENOUGH
+
+
+def test_too_few_chunks_triggers_a_requery_while_budget_remains():
+    assert route_on_context({"relevant_chunks": [{}], "requery_count": 0}) == REQUERY
+    assert route_on_context({"relevant_chunks": [], "requery_count": 1}) == REQUERY
+
+
+def test_exhausted_budget_degrades_rather_than_looping():
+    """The retry cap is checked before the chunk count, so the loop always terminates.
+    LangGraph's recursion_limit would otherwise raise — a crash, not a degraded answer."""
+    assert route_on_context({"relevant_chunks": [{}], "requery_count": 2}) == ENOUGH
+
+
+def test_exhausted_budget_with_nothing_relevant_gives_up_honestly():
+    assert route_on_context({"relevant_chunks": [], "requery_count": 2}) == GIVE_UP
 
 
 def test_graph_exposes_the_expected_nodes(query_graph):
@@ -146,9 +174,78 @@ def test_streaming_yields_one_update_per_node(query_graph):
         "analyse_query",
         "spoiler_filter",
         "faiss_search",
+        "score_relevance",
         "context_assembly",
         "generate",
     ]
+
+
+def test_requery_loop_runs_and_terminates(embedder, index_provider):
+    """Everything judged irrelevant, so the loop exhausts its budget and gives up rather than
+    spinning. The retry cap is what makes the backward edge safe."""
+    from app.graphs.query_graph import build_query_graph
+    from tests.conftest import ScriptedLLM, label_every_excerpt
+    from app.nodes.retrieval.requery import RewrittenQuery
+
+    llm = ScriptedLLM(
+        handlers={
+            "RelevanceVerdicts": label_every_excerpt("irrelevant"),
+            "RewrittenQuery": RewrittenQuery(query="broadened search terms"),
+        }
+    )
+    graph = build_query_graph(embedder, index_provider, llm=llm)
+    steps = list(graph.stream(new_query_state("Who was the keeper?", "kessel-point")))
+    visited = [name for step in steps for name in step]
+
+    assert visited.count("requery") == 2, "should retry exactly max_requeries times"
+    assert visited.count("faiss_search") == 3, "original search plus one per requery"
+    assert visited[-1] == "no_content"
+
+
+def test_requery_searches_the_rewrite_but_answers_the_original_question(embedder, index_provider):
+    from app.graphs.query_graph import build_query_graph
+    from app.nodes.retrieval.relevance_score import ChunkVerdict, RelevanceVerdicts
+    from app.nodes.retrieval.requery import RewrittenQuery
+    from tests.conftest import ScriptedLLM
+
+    calls = {"n": 0}
+
+    def judge(prompt):
+        calls["n"] += 1
+        label = "irrelevant" if calls["n"] == 1 else "answers"
+        import re
+
+        excerpts = dict(re.findall(r"^(\d+)\. (.+)$", prompt, flags=re.MULTILINE))
+        return RelevanceVerdicts(
+            verdicts=[
+                ChunkVerdict(
+                    index=int(i),
+                    label=label,
+                    quote=text if label == "answers" else "",
+                )
+                for i, text in excerpts.items()
+            ]
+        )
+
+    llm = ScriptedLLM(
+        handlers={"RelevanceVerdicts": judge, "RewrittenQuery": RewrittenQuery(query="lamp keeper name")}
+    )
+    graph = build_query_graph(embedder, index_provider, llm=llm)
+    final = graph.invoke(new_query_state("Who was the keeper?", "kessel-point"))
+
+    assert final["search_query"] == "lamp keeper name"
+    assert final["query"] == "Who was the keeper?"
+    assert final["requery_count"] == 1
+    assert final["requery_history"] == ["lamp keeper name"]
+    assert final["answer"] == llm.completion
+    assert "Question: Who was the keeper?" in llm.prompts[-1], "generation sees the original"
+
+
+def test_relevance_filtering_narrows_what_reaches_the_model(answering_graph):
+    graph, _ = answering_graph
+    final = graph.invoke(new_query_state("Summarise the whole book", "kessel-point"))
+    assert final["relevant_chunks"]
+    assert len(final["context_chunks"]) <= len(final["retrieved_chunks"])
 
 
 def test_empty_branch_skips_assembly_and_generation(late_start_graph):

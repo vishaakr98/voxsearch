@@ -20,7 +20,7 @@ def make_faiss_search(embedder: Embedder, index_provider: IndexProvider):
 
     def faiss_search(state: QueryState) -> dict:
         index = index_provider(state["book_id"])
-        query_vector = embedder.encode([state["query"]])[0]
+        query_vector = embedder.encode([state.get("search_query") or state["query"]])[0]
         hits = index.search(
             query_vector,
             top_k=state.get("top_k", DEFAULT_TOP_K),

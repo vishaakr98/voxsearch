@@ -162,6 +162,17 @@ scored higher. A similarity threshold cannot fix this, because it cannot disting
 off-topic chunk from an on-topic non-answer — both appear as a number. Hence `top_k > 1` and an
 LLM re-ranking stage before generation.
 
+**Relevance judgements must carry evidence.** Asked to label excerpts directly, an 8B model calls
+almost everything a direct answer — including excerpts with 0.13 cosine similarity to the
+question. So the re-ranker must quote the sentence that states the answer, and that quote is
+checked against the excerpt in code; an unquotable claim is demoted. Judgements are categorical
+rather than numeric (`answers` / `context` / `tangential` / `irrelevant`) because models are
+poorly calibrated on continuous scales, and the label-to-score mapping stays auditable.
+
+**Every LLM stage fails open.** An unavailable or malformed judgement keeps all retrieved chunks
+rather than discarding them, and an unavailable generator returns the excerpts themselves. A
+broken model degrades the answer; it does not empty the context or fail the request.
+
 **Retrieval parameters are measured, not assumed.** Chunk size, overlap ratio, `top_k`, and the
 relevance threshold are all configurable and tuned against a labelled evaluation set rather than
 inherited from defaults. Ground truth is anchored to **audio time spans rather than chunk ids**,
@@ -189,8 +200,8 @@ Under active development.
 | Query classification | Implemented, rule-based; LLM version planned |
 | Retrieval evaluation harness | Implemented; needs a book-length corpus to give trustworthy absolute scores |
 | Context assembly and answer generation | Implemented |
-| LLM relevance re-ranking and requery loop | Next |
-| Self-check and answer-quality loop | Planned |
+| LLM relevance re-ranking and requery loop | Implemented; contribution not yet measured by ablation |
+| Self-check and answer-quality loop | Next |
 | Audio transcription | Planned |
 | API, frontend, containers | Planned |
 

@@ -81,7 +81,9 @@ def make_context_assembly(count_tokens):
     def context_assembly(state: QueryState) -> dict:
         settings = get_settings()
         budget = settings.llm_context_tokens - settings.llm_answer_reserve_tokens
-        chunks = state.get("retrieved_chunks") or []
+        chunks = state.get("relevant_chunks")
+        if chunks is None:
+            chunks = state.get("retrieved_chunks") or []
         context, included = assemble(chunks, budget, count_tokens)
         return {
             "assembled_context": context,

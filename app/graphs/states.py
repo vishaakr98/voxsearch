@@ -32,7 +32,13 @@ class QueryState(TypedDict):
     permitted_cutoff: NotRequired[int]
     total_chunks: NotRequired[int]
 
+    # search_query is what FAISS is queried with; `query` stays the user's original wording so
+    # the generator answers the question that was actually asked.
+    search_query: NotRequired[str]
     retrieved_chunks: NotRequired[list[dict[str, Any]]]
+    relevant_chunks: NotRequired[list[dict[str, Any]]]
+    dropped_chunks: NotRequired[int]
+    requery_history: Annotated[list[str], operator.add]
 
     assembled_context: NotRequired[str]
     context_chunks: NotRequired[list[dict[str, Any]]]
@@ -57,6 +63,7 @@ def new_query_state(
         "until_chapter": until_chapter,
         "until_time_seconds": until_time_seconds,
         "errors": [],
+        "requery_history": [],
         "requery_count": 0,
         "retry_count": 0,
     }

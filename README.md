@@ -188,7 +188,9 @@ Under active development.
 | LangGraph query pipeline (retrieval path) | Implemented |
 | Query classification | Implemented, rule-based; LLM version planned |
 | Retrieval evaluation harness | Implemented; needs a book-length corpus to give trustworthy absolute scores |
-| Agentic quality gates and self-check | Planned |
+| Context assembly and answer generation | Implemented |
+| LLM relevance re-ranking and requery loop | Next |
+| Self-check and answer-quality loop | Planned |
 | Audio transcription | Planned |
 | API, frontend, containers | Planned |
 

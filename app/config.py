@@ -17,6 +17,13 @@ class Settings(BaseSettings):
     chunk_overlap_ratio: float = 0.20
     silence_gap_seconds: float = 2.0
 
+    llm_model: str = "llama3"
+    llm_host: str = "http://localhost:11434"
+    llm_temperature: float = 0.0
+    llm_timeout_seconds: float = 120.0
+    llm_context_tokens: int = 8192
+    llm_answer_reserve_tokens: int = 800
+
     data_dir: Path = PROJECT_ROOT / "data"
     faiss_store_dir: Path = PROJECT_ROOT / "faiss_store"
 

@@ -34,6 +34,8 @@ class QueryState(TypedDict):
 
     retrieved_chunks: NotRequired[list[dict[str, Any]]]
 
+    assembled_context: NotRequired[str]
+    context_chunks: NotRequired[list[dict[str, Any]]]
     answer: NotRequired[str]
     audio_references: NotRequired[list[dict[str, Any]]]
 

@@ -5,6 +5,7 @@ from langgraph.graph import END, START, StateGraph
 
 from app.graphs.query_graph import EMPTY, FOUND, NO_CONTENT_MESSAGE, route_on_retrieval
 from app.graphs.states import QueryState, new_query_state
+from app.nodes.generation.generate import UNAVAILABLE_NOTICE
 
 
 def test_errors_field_declares_an_accumulating_reducer():
@@ -42,7 +43,14 @@ def test_router_reads_only_state():
 
 def test_graph_exposes_the_expected_nodes(query_graph):
     nodes = set(query_graph.get_graph().nodes)
-    assert {"analyse_query", "spoiler_filter", "faiss_search", "no_content"} <= nodes
+    assert {
+        "analyse_query",
+        "spoiler_filter",
+        "faiss_search",
+        "context_assembly",
+        "generate",
+        "no_content",
+    } <= nodes
 
 
 def test_end_to_end_populates_analysis_and_results(query_graph):
@@ -53,7 +61,39 @@ def test_end_to_end_populates_analysis_and_results(query_graph):
     assert final["top_k"] == 3
     assert len(final["retrieved_chunks"]) == 3
     assert final["permitted_cutoff"] == final["total_chunks"]
-    assert "answer" not in final
+    assert final["assembled_context"]
+    assert final["audio_references"]
+
+
+def test_graph_without_an_llm_still_returns_excerpts(query_graph):
+    """The degraded path: no model reachable must not mean no response."""
+    final = query_graph.invoke(new_query_state("Who was the keeper?", "kessel-point"))
+    assert UNAVAILABLE_NOTICE in final["answer"]
+    assert final["errors"]
+
+
+def test_graph_with_an_llm_returns_a_generated_answer(answering_graph):
+    graph, llm = answering_graph
+    final = graph.invoke(new_query_state("Who was the keeper?", "kessel-point"))
+
+    assert final["answer"] == llm.completion
+    assert final["errors"] == []
+    assert "Elias Thorn" in llm.prompts[0], "the context must reach the model"
+
+
+def test_context_is_ordered_chronologically_not_by_relevance(answering_graph):
+    graph, _ = answering_graph
+    final = graph.invoke(new_query_state("Summarise the whole book", "kessel-point"))
+    positions = [(c["chapter_id"], c["start_time"]) for c in final["context_chunks"]]
+    assert positions == sorted(positions)
+
+
+def test_audio_references_describe_what_the_model_actually_saw(answering_graph):
+    graph, _ = answering_graph
+    final = graph.invoke(new_query_state("What happened to the Marianne?", "kessel-point"))
+    assert len(final["audio_references"]) == len(final["context_chunks"])
+    for reference, chunk in zip(final["audio_references"], final["context_chunks"]):
+        assert reference["start_time"] == chunk["start_time"]
 
 
 def test_summary_query_retrieves_more_widely(query_graph):
@@ -102,4 +142,20 @@ def test_zero_progress_means_no_filter_not_no_access(late_start_graph):
 def test_streaming_yields_one_update_per_node(query_graph):
     steps = list(query_graph.stream(new_query_state("Who was the keeper?", "kessel-point")))
     visited = [name for step in steps for name in step]
-    assert visited == ["analyse_query", "spoiler_filter", "faiss_search"]
+    assert visited == [
+        "analyse_query",
+        "spoiler_filter",
+        "faiss_search",
+        "context_assembly",
+        "generate",
+    ]
+
+
+def test_empty_branch_skips_assembly_and_generation(late_start_graph):
+    steps = list(
+        late_start_graph.stream(
+            new_query_state("anything", "late-start", until_time_seconds=5.0)
+        )
+    )
+    visited = [name for step in steps for name in step]
+    assert visited == ["analyse_query", "spoiler_filter", "faiss_search", "no_content"]

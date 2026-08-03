@@ -49,11 +49,51 @@ def index_provider(kessel_index):
     return provide
 
 
+class ScriptedLLM:
+    """Stand-in for a real model: returns canned output and records what it was asked.
+
+    Lets every LLM node be tested deterministically and without a 4.7 GB download, which
+    keeps the suite fast and runnable in CI.
+    """
+
+    def __init__(self, completion: str = "A canned answer. [ch1 0:12]", structured_result=None):
+        self.completion = completion
+        self.structured_result = structured_result
+        self.prompts: list[str] = []
+        self.systems: list[str] = []
+
+    def available(self) -> bool:
+        return True
+
+    def complete(self, prompt: str, system: str = "") -> str:
+        self.prompts.append(prompt)
+        self.systems.append(system)
+        return self.completion
+
+    def structured(self, prompt: str, schema, system: str = ""):
+        self.prompts.append(prompt)
+        self.systems.append(system)
+        return self.structured_result
+
+
+@pytest.fixture
+def scripted_llm():
+    return ScriptedLLM()
+
+
 @pytest.fixture(scope="session")
 def query_graph(embedder, index_provider):
+    """Built with no LLM, so it exercises the degraded path."""
     from app.graphs.query_graph import build_query_graph
 
     return build_query_graph(embedder, index_provider)
+
+
+@pytest.fixture
+def answering_graph(embedder, index_provider, scripted_llm):
+    from app.graphs.query_graph import build_query_graph
+
+    return build_query_graph(embedder, index_provider, llm=scripted_llm), scripted_llm
 
 
 @pytest.fixture(scope="session")

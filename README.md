@@ -1,14 +1,13 @@
 # VoxSearch
 
-Agentic RAG engine for audio content. Give it a transcript with timestamps and it indexes the
-recording, then answers natural-language questions with citations back to the exact chapter and
+Agentic RAG engine for audio content. Give it audio files and it transcribes, indexes, and
+answers natural-language questions about them, with citations back to the exact chapter and
 timestamp.
 
 Runs entirely locally — no cloud services, no API keys, no per-query cost.
 
-**Work in progress.** The retrieval and answering pipeline is built and tested. Audio
-transcription is not yet wired up, so ingestion currently accepts Whisper-shaped segment data
-rather than an audio file. See [Status](#status) for what exists.
+**Work in progress.** The pipeline works end to end from audio to answer, driven from Python.
+There is no HTTP interface or user interface yet. See [Status](#status).
 
 ## Two things that make it more than a RAG demo
 
@@ -31,7 +30,8 @@ architecture below reflects what survived that, not what seemed reasonable to bu
 | LLM | Ollama — Llama 3, local | in use |
 | Embeddings | Sentence-Transformers (`all-MiniLM-L6-v2`, 384-dim) | in use |
 | Vector search | FAISS (`IndexFlatIP`, exact) | in use |
-| Transcription | Faster-Whisper, with Whisper + Wav2Vec2 for cross-validation | planned |
+| Transcription | Faster-Whisper (CTranslate2, int8 on CPU) | in use |
+| Cross-model ASR validation | Whisper + Wav2Vec2 | deferred |
 | NER | spaCy | planned |
 | Metadata | SQLite | planned |
 | API | FastAPI | planned |
@@ -47,27 +47,33 @@ the best available result.
 ### Ingestion — built
 
 ```
-segments -> chunk -> embed -> build index -> persist
+audio files -> detect chapters -> transcribe -> quality gate -> assemble book -> chunk -> embed -> index
 ```
 
+Transcription uses Faster-Whisper at roughly 18x realtime on an Apple M3, so a ten-hour audiobook
+takes about forty minutes. Chapter numbers come from filenames, all-or-nothing: if every file
+yields a distinct number they are used, otherwise position order is, because a partial numbering
+would silently reorder the book.
+
+Each file's timestamps restart at zero, so assembling a book shifts every file by the cumulative
+duration before it. The index asserts that timestamps advance across chapters and refuses to build
+otherwise — without book-absolute time the spoiler filter would silently return forbidden
+passages.
+
+The quality gate cannot use WER or ROUGE-L as the specification proposes, because both need a
+reference transcript and a user upload has none. It uses Whisper's own reported signals instead —
+average log-probability, no-speech probability, and compression ratio, with the thresholds Whisper
+itself publishes for detecting a failed decode — plus repeated-n-gram detection, which names the
+looping phrase rather than merely flagging that something is wrong.
+
 Chunking is token-aware against the embedding model's own tokenizer, splits hard at chapter
-boundaries and at silence gaps, and maps each chunk back to the source segments for its
-timestamps. Chunks carry `chapter_id`, `start_time`, `end_time`, and token count.
+boundaries and at silence gaps, and maps each chunk back to its source segments for timestamps.
 
 ### Ingestion — planned
 
-```
-audio -> transcribe -> validate quality -<> [chunk -> embed] -> quality gate -<> store
-                            |                                        |
-                            v                                        v
-                    cross-model retry                          remediate
-                 (Whisper, Wav2Vec2; keep best)          (re-chunk / swap model)
-```
-
-Transcription, entity extraction, and the embedding quality gates are not implemented. Note that
-the transcription gate cannot use WER or ROUGE-L as originally specified — both need a reference
-transcript, which does not exist for a user upload — so it will use Whisper's own confidence
-signals, repetition heuristics, and cross-model agreement instead.
+Entity extraction, embedding quality gates, and cross-model transcription retry are not
+implemented. See [Notable design decisions](#notable-design-decisions) for why cross-model retry is
+deferred rather than dropped.
 
 ### Query — built
 
@@ -102,7 +108,12 @@ app/
     states.py                     QueryState, with an accumulating errors reducer
     query_graph.py                node wiring, routers, retry caps
   nodes/
-    chunking/chunk.py             token-aware chunking with timestamp mapping
+    transcription/
+      transcribe.py               Faster-Whisper -> segments with confidence signals
+      validate.py                 confidence and repetition quality gate
+    chunking/
+      chunk.py                    token-aware chunking with timestamp mapping
+      chapter_detect.py           chapter numbering and book-absolute timestamps
     embedding/embed.py            batched encoding, token-budget assertion
     retrieval/
       query_analysis.py           rule-based and LLM classification
@@ -124,11 +135,11 @@ evaluation/
   sweep.py                        parameter grid, ablations, CLI
   datasets/                       labelled question sets
 data/fixtures/                    synthetic transcript for tests
-tests/                            209 tests, no model download required
+tests/                            237 tests, no language model required
 ```
 
-Planned and not yet present: `app/nodes/transcription/`, `app/api/`, `frontend/`, and the SQLite,
-MLflow, and job-tracking services.
+Planned and not yet present: `app/api/`, `frontend/`, and the SQLite, MLflow, and job-tracking
+services.
 
 ## Getting started
 
@@ -146,12 +157,16 @@ uv pip install -r requirements-dev.txt
 .venv/bin/python -m pytest tests/ -q
 ```
 
-Later phases add these system dependencies:
+System dependencies:
 
 ```bash
-brew install ollama ffmpeg
+brew install ffmpeg        # required, audio decoding
+brew install ollama        # optional, answer generation
 ollama pull llama3
 ```
+
+Without Ollama the pipeline returns retrieved passages instead of a generated answer rather than
+failing, and the test suite runs unaffected.
 
 On Apple Silicon, run Ollama and Whisper natively rather than in Docker — containers on
 macOS have no Metal access, so inference falls back to CPU.
@@ -274,12 +289,13 @@ Under active development.
 | Self-check and answer-quality retry loop | Implemented |
 | LLM query classification | Implemented but **disabled by default** — matched the rule-based baseline exactly, at +3.2s |
 | Rule-based query classification | Implemented |
-| Audio transcription and chapter detection | Next |
-| Ingestion quality gates and NER | Planned |
+| Audio transcription with quality gate | Implemented |
+| Chapter detection and book-absolute timestamps | Implemented, filename-based |
+| Cross-model transcription retry | Deferred — the gate has not yet fired on real input |
+| Embedding quality gates and NER | Planned |
 | API, frontend, containers, experiment tracking | Planned |
 
-Ingestion currently accepts Whisper-shaped segment data; the transcription front-end that
-produces it is not yet wired up. There is no HTTP interface — the pipeline is driven from Python.
+There is no HTTP interface or user interface — the pipeline is driven from Python.
 
 Measured on an Apple M3: a query takes 2–3 seconds when the answer passes self-check on the first
 attempt, and 18–33 seconds when it needs a retry. That exceeds the 15-second target the original
@@ -292,7 +308,7 @@ them.
 .venv/bin/python -m pytest tests/ -q
 ```
 
-209 tests, about three seconds, **no language model required**. Tests run against
+237 tests, about seven seconds, **no language model required**. Tests run against
 `data/fixtures/kessel_point.json`, a synthetic three-chapter transcript with known timestamps, so
 chunk boundaries, chapter isolation, and timestamp mapping can be asserted exactly without audio.
 

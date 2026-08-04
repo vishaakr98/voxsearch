@@ -17,6 +17,23 @@ class Settings(BaseSettings):
     chunk_overlap_ratio: float = 0.20
     silence_gap_seconds: float = 2.0
 
+    whisper_model: str = "base"
+    whisper_device: str = "cpu"
+    # int8 rather than float32: CTranslate2 has no Metal backend, so Whisper is CPU-bound on
+    # Apple Silicon and quantisation is where the speed comes from.
+    whisper_compute_type: str = "int8"
+    whisper_vad_filter: bool = True
+
+    # Whisper's own published decoding thresholds, reused rather than invented. OpenAI derived
+    # them empirically to detect failed decodes, which is exactly what the gate needs.
+    min_avg_logprob: float = -1.0
+    max_compression_ratio: float = 2.4
+    max_no_speech_prob: float = 0.6
+    max_low_confidence_ratio: float = 0.3
+    max_silence_ratio: float = 0.3
+    repetition_ngram: int = 5
+    max_ngram_repeats: int = 3
+
     llm_model: str = "llama3"
     llm_host: str = "http://localhost:11434"
     llm_temperature: float = 0.0

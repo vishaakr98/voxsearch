@@ -264,6 +264,15 @@ curl -X POST http://localhost:8001/qa/ask -H 'Content-Type: application/json' \
 Answers carry the passages they were drawn from and playback references for the passages the answer
 actually cites — a refusal returns none rather than pointing at audio it did not use.
 
+Progress is reported per file during transcription — `file 3 of 5 done, ~11 min left` — with an
+estimate extrapolated from the files already finished. The same lines are logged by the API process,
+so a terminal running the server shows the same progress:
+
+```
+INFO app.services.ingestion: transcribing 3/5: odyssey_03_homer_butler_64kb.mp3
+INFO app.services.ingestion:   done 3/5 — 23.1 min audio at 5.6x realtime, ~11 min left
+```
+
 Background jobs run inside the API process, so a restart interrupts any ingestion in flight. Such
 jobs are marked failed at startup rather than left reporting progress forever; resubmit the upload.
 

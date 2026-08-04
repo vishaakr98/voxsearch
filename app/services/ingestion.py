@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from pathlib import Path
+from time import perf_counter
 from typing import Callable, Sequence
 
 from app.nodes.chunking.chapter_detect import BookPart, assemble_book, detect_chapters
@@ -11,6 +13,8 @@ from app.nodes.transcription.transcribe import WhisperTranscriber
 from app.nodes.transcription.validate import QualityReport, assess
 from app.services.faiss_service import BookIndex, build_index, save_index
 from app.services.metadata_service import MetadataStore
+
+logger = logging.getLogger(__name__)
 
 StageCallback = Callable[[str, str], None]
 
@@ -55,13 +59,38 @@ def ingest_book(
     chapters = detect_chapters(paths)
     warnings: list[str] = []
 
-    report("transcribing", f"{len(paths)} file(s)")
+    # Reported per file, not once for the batch. Transcription dominates the runtime — 143 minutes
+    # of audio takes ~26 minutes — so a single "transcribing" update leaves the caller unable to
+    # distinguish progress from a hang for the entire job.
     parts: list[BookPart] = []
-    for path, chapter_id in zip(paths, chapters):
+    total_audio = 0.0
+    started = perf_counter()
+    for position, (path, chapter_id) in enumerate(zip(paths, chapters), start=1):
+        report("transcribing", f"file {position} of {len(paths)}: {path.name}")
+        logger.info("transcribing %d/%d: %s", position, len(paths), path.name)
+
         transcript = transcriber.transcribe(path)
         quality = assess(transcript)
         warnings.extend(_describe(path, quality))
         parts.append(BookPart(path, transcript, chapter_id))
+
+        total_audio += transcript.duration
+        elapsed = perf_counter() - started
+        rate = total_audio / elapsed if elapsed else 0.0
+        remaining = _estimate_remaining(position, len(paths), elapsed)
+        logger.info(
+            "  done %d/%d — %.1f min audio at %.1fx realtime%s",
+            position,
+            len(paths),
+            transcript.duration / 60,
+            rate,
+            f", ~{remaining/60:.0f} min left" if remaining else "",
+        )
+        report(
+            "transcribing",
+            f"file {position} of {len(paths)} done"
+            + (f", ~{remaining/60:.0f} min left" if remaining else ""),
+        )
 
     report("validating", f"{len(warnings)} warning(s)")
     segments = assemble_book(parts)
@@ -119,6 +148,18 @@ def rebuild_index(book_id: str, embedder: Embedder, metadata: MetadataStore, ind
 
 def _chunk(segments: Sequence[Segment], embedder: Embedder) -> list[Chunk]:
     return Chunker(embedder.tokenizer).chunk(segments)
+
+
+def _estimate_remaining(done: int, total: int, elapsed: float) -> float:
+    """Extrapolates from files already finished.
+
+    Assumes the remaining files are about as long as those completed, which is a fair assumption
+    for chapter files from one recording and a poor one for a mixed batch. Better a rough estimate
+    than none — the alternative is a progress bar that conveys only "still running".
+    """
+    if done >= total or done == 0:
+        return 0.0
+    return (elapsed / done) * (total - done)
 
 
 def _describe(path: Path, quality: QualityReport) -> list[str]:

@@ -250,3 +250,66 @@ def test_transcribes_real_audio_with_known_ground_truth(tmp_path):
     segments = result.to_segments(chapter_id=1)
     assert segments[0].start >= 0.0
     assert all(a.end <= b.end for a, b in zip(segments, segments[1:]))
+
+
+def test_progress_is_reported_per_file(tmp_path, monkeypatch):
+    """One update for a whole batch leaves the caller unable to tell progress from a hang — five
+    files of an audiobook is over twenty minutes with no sign of life."""
+    from app.services import ingestion
+
+    files = []
+    for index in (1, 2, 3):
+        path = tmp_path / f"{index:02d}-chapter.wav"
+        path.write_bytes(b"fake")
+        files.append(path)
+
+    class FakeTranscriber:
+        def transcribe(self, path):
+            return transcript(segment("some words here", 0.0, 60.0), duration=60.0)
+
+    class FakeEmbedder:
+        model_name = "fake"
+
+        @property
+        def tokenizer(self):
+            from transformers import AutoTokenizer
+
+            return AutoTokenizer.from_pretrained("sentence-transformers/all-MiniLM-L6-v2")
+
+        def encode_chunks(self, chunks):
+            import numpy as np
+
+            vectors = np.random.default_rng(0).standard_normal((len(chunks), 8)).astype("float32")
+            vectors /= np.linalg.norm(vectors, axis=1, keepdims=True)
+            return vectors
+
+    class FakeStore:
+        def upsert_book(self, **kwargs):
+            return None
+
+    seen = []
+    ingestion.ingest_book(
+        audio_paths=files,
+        book_id="b",
+        title="T",
+        embedder=FakeEmbedder(),
+        transcriber=FakeTranscriber(),
+        metadata=FakeStore(),
+        index_dir=tmp_path / "index",
+        on_stage=lambda stage, detail: seen.append((stage, detail)),
+    )
+
+    transcribing = [detail for stage, detail in seen if stage == "transcribing"]
+    assert any("file 1 of 3" in d for d in transcribing)
+    assert any("file 3 of 3" in d for d in transcribing)
+    assert any("min left" in d for d in transcribing), "should estimate remaining time"
+    assert [stage for stage, _ in seen][-3:] == ["chunking", "embedding", "indexing"]
+
+
+def test_remaining_estimate_extrapolates_from_completed_files():
+    from app.services.ingestion import _estimate_remaining
+
+    assert _estimate_remaining(1, 5, 60) == 240.0
+    assert _estimate_remaining(4, 5, 240) == 60.0
+    assert _estimate_remaining(5, 5, 300) == 0.0
+    assert _estimate_remaining(0, 5, 0) == 0.0

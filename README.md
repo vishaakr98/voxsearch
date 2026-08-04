@@ -165,7 +165,12 @@ data/fixtures/                    synthetic transcript for tests
   api.py                          HTTP client with user-facing error messages
   app.py                          Streamlit interface
   format.py                       pure presentation helpers
-tests/                            284 tests, no language model required
+scripts/
+  lib.sh                          process discovery, health probes, ingestion guard
+  start.sh                        bring the stack up; idempotent
+  stop.sh                         take it down
+  restart.sh                      reload code into a running stack
+tests/                            305 tests, no language model required
 ```
 
 Not yet present: entity extraction, embedding quality gates, and cross-model transcription retry.
@@ -209,12 +214,61 @@ VOXSEARCH_CHUNK_SIZE_TOKENS=254
 VOXSEARCH_CHUNK_OVERLAP_RATIO=0.20
 VOXSEARCH_SILENCE_GAP_SECONDS=2.0
 VOXSEARCH_EMBEDDING_MODEL=all-MiniLM-L6-v2
+VOXSEARCH_WHISPER_BATCH_SIZE=0        # >0 switches to batched decoding
+VOXSEARCH_WHISPER_VAD_FILTER=true
 ```
+
+Batched decoding takes its clip timestamps from the VAD filter and refuses audio longer than
+30 seconds without them, so `VOXSEARCH_WHISPER_BATCH_SIZE>0` with `VOXSEARCH_WHISPER_VAD_FILTER=false`
+is rejected when the transcriber is constructed rather than hours into an ingestion.
+
+## Running the stack
+
+`scripts/` starts and stops the local processes as a unit. This is the normal way to run
+VoxSearch; the individual commands in the sections below are what it runs underneath.
+
+```bash
+scripts/start.sh                   # api + frontend
+scripts/start.sh --all             # also MLflow
+scripts/start.sh --with-ollama     # also Ollama, started first so the API sees it at boot
+scripts/restart.sh                 # reload code into whatever is currently up
+scripts/restart.sh api             # just the API
+scripts/stop.sh                    # shut it all down
+scripts/start.sh --status          # what is up, on which ports, under which pids
+```
+
+Each service is waited on with a real health probe rather than assumed ready once spawned, and its
+output goes to `logs/<service>.log`. `--no-wait` returns as soon as the processes exist.
+
+A process counts as this project's only if its working directory is inside the project root, so an
+unrelated `uvicorn` holding port 8001 is reported and left alone rather than killed.
+
+**Ingestion is guarded.** Transcription runs inside the API process, so stopping it fails whatever
+job is in flight — up to a couple of hours for a full audiobook. All three scripts check the job
+table before signalling the API and prompt if anything is running. `--force` skips the prompt; a
+non-interactive shell refuses rather than deciding on its own. This applies to `start.sh` too,
+which replaces an API that fails its health probe — and a probe can time out on an API that is
+merely busy transcribing.
+
+Ollama is deliberately not part of the managed set: it is a shared, launchd-managed daemon holding
+gigabytes of weights, not an instance of this project. It is touched only when named or when
+`--with-ollama` is given, goes through `brew services` where brew owns it, and is signalled only
+after its command name is confirmed — holding port 11434 is not on its own enough to be killed.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `VOXSEARCH_PY` | `.venv/bin/python` | Interpreter the services run under |
+| `VOXSEARCH_LOG_DIR` | `logs` | Where service logs are written |
+| `STOP_TIMEOUT` | `15` | Seconds to wait after SIGTERM before SIGKILL |
+| `READY_TIMEOUT` | `120` | Seconds to wait for a health probe; the API loads the embedding model before it binds |
+
+Pass `--docker` to any of them to act on the Compose stack instead of local processes.
 
 ## Running the API
 
 ```bash
-.venv/bin/python -m uvicorn app.main:app --port 8001
+scripts/start.sh api
+.venv/bin/python -m uvicorn app.main:app --port 8001    # the same thing, in the foreground
 ```
 
 Interactive docs at `http://localhost:8001/docs`.
@@ -279,9 +333,17 @@ jobs are marked failed at startup rather than left reporting progress forever; r
 ## Running the interface
 
 ```bash
-.venv/bin/python -m uvicorn app.main:app --port 8001          # terminal 1
-.venv/bin/python -m streamlit run frontend/app.py             # terminal 2
+scripts/start.sh
 ```
+
+Or the same two processes by hand, one per terminal:
+
+```bash
+.venv/bin/python -m uvicorn app.main:app --port 8001                        # terminal 1
+.venv/bin/python -m streamlit run frontend/app.py --server.port 8501        # terminal 2
+```
+
+The port has to be given explicitly for the frontend to be the same process the scripts manage.
 
 Then open `http://localhost:8501`.
 

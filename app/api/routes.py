@@ -117,6 +117,15 @@ def upload_audio(
                     status_code=415,
                     detail=f"{name}: unsupported format, expected one of {sorted(allowed)}",
                 )
+            # Uploads are reduced to a basename, so two files selected from different directories
+            # would overwrite each other on disk while both counting towards the chapter list.
+            # Ingestion would then see two chapters where the listing sees one, and the second
+            # would have no file to play back.
+            if any(saved_path.name == name for saved_path in saved):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"{name}: duplicate filename, every file must have a distinct name",
+                )
             target = destination / name
             with target.open("wb") as handle:
                 shutil.copyfileobj(upload.file, handle, length=1024 * 1024)

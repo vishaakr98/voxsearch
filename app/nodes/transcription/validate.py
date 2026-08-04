@@ -35,7 +35,12 @@ def repeated_phrases(text: str, size: int, threshold: int) -> tuple[str, ...]:
 
     A decoding loop repeats back to back ("and then he said and then he said"), while a
     stylistic formula recurs at intervals. Distance between occurrences separates them, so a
-    repeat only counts when it lands within a few phrase-lengths of a previous one.
+    repeat only counts when it lands within a clause of the one before it.
+
+    Proximity has to be measured as a *run* of consecutive occurrences, not as a total. Summing
+    every small gap across the transcript conflates two different shapes: a chorus doubled at
+    three separate points sums to the same figure as one clause looped three times, and a loop
+    whose period exceeds the window scores nothing at all however long it runs.
     """
     words = text.lower().split()
     if len(words) < size:
@@ -45,14 +50,18 @@ def repeated_phrases(text: str, size: int, threshold: int) -> tuple[str, ...]:
     for index in range(len(words) - size + 1):
         positions.setdefault(" ".join(words[index : index + size]), []).append(index)
 
-    span = size * 3
+    # A stuck decoder loops on a clause, so the repeat period is a clause length — about thirty
+    # words at the default n-gram size. The Homeric formula that prompted this recurs every ~66
+    # words and falls outside; a decoder stuck on a nineteen-word clause falls inside.
+    max_period = size * 6
     looping = []
     for gram, where in positions.items():
-        nearby = 1 + sum(
-            1 for previous, current in zip(where, where[1:]) if current - previous <= span
-        )
-        if len(where) >= threshold and nearby >= threshold:
-            looping.append(gram)
+        run = 1
+        for previous, current in zip(where, where[1:]):
+            run = run + 1 if current - previous <= max_period else 1
+            if run >= threshold:
+                looping.append(gram)
+                break
     return tuple(looping)
 
 

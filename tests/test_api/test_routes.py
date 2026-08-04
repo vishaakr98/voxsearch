@@ -198,6 +198,22 @@ def test_upload_rejects_an_empty_file(client):
     assert response.status_code == 400
 
 
+def test_upload_rejects_duplicate_filenames(client):
+    """Uploads are reduced to a basename, so two files named alike overwrite each other on disk
+    while both count towards the chapter list — ingestion would see two chapters where the audio
+    listing sees one, and the second would have no file to play back."""
+    response = client.post(
+        "/upload-audio",
+        files=[
+            ("files", ("01.wav", io.BytesIO(b"RIFF one"), "audio/wav")),
+            ("files", ("01.wav", io.BytesIO(b"RIFF two"), "audio/wav")),
+        ],
+        data={"title": "Duplicate Names"},
+    )
+    assert response.status_code == 400
+    assert "duplicate filename" in response.json()["detail"]
+
+
 def test_rejected_upload_leaves_no_partial_files(client, services):
     """Otherwise a retry mixes files from the failed attempt with the new one."""
     client.post(
@@ -347,6 +363,54 @@ def test_book_order_is_case_insensitive():
 
     mixed = [Path("Beta.mp3"), Path("alpha.mp3")]
     assert [p.name for p in in_book_order(mixed)] == ["alpha.mp3", "Beta.mp3"]
+
+
+def test_the_audio_listing_agrees_with_ingestion_on_chapter_numbers(client, monkeypatch):
+    """The defect the single ordering rule exists to close, asserted across the two code paths
+    rather than on the rule in isolation: unnumbered files uploaded out of alphabetical order used
+    to get one chapter map at ingest and another from the listing, so a citation's playback link
+    pointed at the wrong file."""
+    import app.api.routes as routes
+    from app.nodes.chunking.chapter_detect import detect_chapters
+
+    captured = {}
+
+    def fake_ingestion(services, job_id, book_id, title, author, user_email, audio):
+        captured["chapters"] = {
+            path.name: chapter for path, chapter in zip(audio, detect_chapters(audio))
+        }
+        services.metadata.upsert_book(
+            book_id=book_id,
+            title=title,
+            chunks=[],
+            author=author,
+            user_email=user_email,
+            embedding_model="fixture",
+            transcription_model="fixture",
+        )
+        services.jobs.complete(job_id, "stubbed")
+
+    monkeypatch.setattr(routes, "run_ingestion", fake_ingestion)
+
+    # Unnumbered, and deliberately not in alphabetical order in the request.
+    response = client.post(
+        "/upload-audio",
+        files=[
+            ("files", ("zulu.wav", io.BytesIO(b"RIFF z"), "audio/wav")),
+            ("files", ("alpha.wav", io.BytesIO(b"RIFF a"), "audio/wav")),
+            ("files", ("mike.wav", io.BytesIO(b"RIFF m"), "audio/wav")),
+        ],
+        data={"title": "Unnumbered Book"},
+    )
+    assert response.status_code == 202
+    book_id = response.json()["book_id"]
+
+    listing = client.get(f"/books/{book_id}/audio")
+    assert listing.status_code == 200
+    listed = {item["filename"]: item["chapter_id"] for item in listing.json()}
+
+    assert listed == captured["chapters"]
+    assert listed == {"alpha.wav": 1, "mike.wav": 2, "zulu.wav": 3}
 
 
 def test_multiple_files_become_one_book_with_ordered_chapters(client, monkeypatch):

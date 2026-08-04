@@ -167,12 +167,31 @@ def test_splits_land_between_words(tokenizer):
 
 def test_a_single_word_longer_than_the_budget_still_terminates(tokenizer):
     """No word boundary exists to cut at, so the loop must fall back to a token boundary rather
-    than spin."""
-    chunker = Chunker(tokenizer, size_tokens=16, overlap_tokens=0)
-    chunks = chunker.chunk([Segment(text="supercalifragilistic" * 40, start=0.0, end=5.0)])
+    than spin.
+
+    The fixture has to stay under 100 characters per word: WordPiece collapses anything longer to
+    a single `[UNK]`, so a longer one prices at one token and never reaches the path under test.
+    """
+    oversized = "abcdefghij" * 9
+    assert len(tokenizer.encode(oversized, add_special_tokens=False)) > 8
+
+    chunker = Chunker(tokenizer, size_tokens=8, overlap_tokens=0)
+    chunks = chunker.chunk([Segment(text=oversized, start=0.0, end=5.0)])
     assert chunks
     for chunk in chunks:
-        assert len(tokenizer.encode(chunk.text, add_special_tokens=False)) <= 16
+        assert chunk.text
+        assert len(tokenizer.encode(chunk.text, add_special_tokens=False)) <= 8
+
+
+def test_an_oversized_word_is_trimmed_rather_than_dropped(tokenizer):
+    """Popping the last word until the text fits used to empty the list for a single oversized
+    word, and the caller skips an empty body — so the text left the book with nothing logged.
+    Cutting inside the word keeps it, and the budget still holds."""
+    chunker = Chunker(tokenizer, size_tokens=8, overlap_tokens=0)
+    kept = chunker._fit_budget("abcdefghij" * 9)
+
+    assert kept
+    assert len(tokenizer.encode(kept, add_special_tokens=False)) <= 8
 
 
 def test_budget_is_enforced_against_size_not_the_tokenizer_maximum(tokenizer):

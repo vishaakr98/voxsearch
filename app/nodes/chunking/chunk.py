@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import re
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, replace
@@ -7,6 +8,8 @@ from itertools import groupby
 from typing import Iterable, Sequence
 
 from app.config import get_settings
+
+logger = logging.getLogger(__name__)
 
 # Terminal punctuation, any closing quotes/brackets trailing it, then the whitespace before
 # the next sentence. match.end() is therefore the offset of that sentence's first character.
@@ -208,10 +211,42 @@ class Chunker:
         """
         if self._length(body) <= self.size:
             return body
+
+        # Stopping at one word rather than zero: dropping the last one would return "", and the
+        # caller skips empty bodies, so an oversized word would vanish from the book in silence.
         words = body.split()
-        while words and self._length(" ".join(words)) > self.size:
+        while len(words) > 1 and self._length(" ".join(words)) > self.size:
             words.pop()
-        return " ".join(words)
+        kept = " ".join(words)
+        if self._length(kept) <= self.size:
+            return kept
+
+        trimmed = self._cut_inside_word(kept)
+        logger.warning(
+            "trimmed inside a word to fit the %d-token budget: kept %d of %d characters",
+            self.size,
+            len(trimmed),
+            len(kept),
+        )
+        return trimmed
+
+    def _cut_inside_word(self, word: str) -> str:
+        """Cuts inside a single word that cannot fit the budget whole.
+
+        Unreachable with the default WordPiece tokenizer, which collapses anything past 100
+        characters to a single `[UNK]`, but a smaller budget or a BPE/SentencePiece model has no
+        such cap — a URL or a script written without spaces then prices above the whole chunk.
+
+        A prefix does not tokenise like the word it came from, for the same word-local reason
+        that motivates the caller, so every candidate cut is re-priced rather than trusted.
+        """
+        encoded = self._tokenizer(word, add_special_tokens=False, return_offsets_mapping=True)
+        offsets = [start for start, end in encoded["offset_mapping"] if end > start]
+        for cut in range(min(self.size, len(offsets) - 1), 0, -1):
+            candidate = word[: offsets[cut]].rstrip()
+            if candidate and self._length(candidate) <= self.size:
+                return candidate
+        return ""
 
     def _length(self, body: str) -> int:
         return len(self._tokenizer.encode(body, add_special_tokens=False))

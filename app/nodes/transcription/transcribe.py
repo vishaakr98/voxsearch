@@ -76,8 +76,27 @@ class WhisperTranscriber:
         self.compute_type = compute_type or settings.whisper_compute_type
         self.vad_filter = settings.whisper_vad_filter if vad_filter is None else vad_filter
         self.batch_size = settings.whisper_batch_size if batch_size is None else batch_size
+        # BatchedInferencePipeline takes its clip timestamps from VAD, and without them refuses
+        # anything longer than 30 seconds. Batching and VAD are separate documented knobs, so the
+        # combination is rejected here rather than as a RuntimeError partway through an ingestion.
+        if self.batch_size > 0 and not self.vad_filter:
+            raise ValueError(
+                "batched decoding requires the VAD filter: set VOXSEARCH_WHISPER_VAD_FILTER=true "
+                "or VOXSEARCH_WHISPER_BATCH_SIZE=0"
+            )
         self._model = None
         self._pipeline = None
+
+    @property
+    def transcript_model(self) -> str:
+        """Names the decoding mode alongside the weights.
+
+        Batched decoding produces coarser segments, so a book ingested one way is not
+        interchangeable with the same book ingested the other.
+        """
+        return f"faster-whisper-{self.model_size}" + (
+            f"-batched{self.batch_size}" if self.batch_size else ""
+        )
 
     @property
     def model(self):
@@ -126,8 +145,7 @@ class WhisperTranscriber:
         )
         return Transcript(
             segments=collected,
-            model=f"faster-whisper-{self.model_size}"
-            + (f"-batched{self.batch_size}" if self.batch_size else ""),
+            model=self.transcript_model,
             language=getattr(info, "language", "en") or "en",
             duration=float(getattr(info, "duration", 0.0) or 0.0),
         )

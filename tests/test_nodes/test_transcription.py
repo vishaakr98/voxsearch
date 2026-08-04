@@ -68,12 +68,28 @@ def test_batching_is_off_by_default():
     assert WhisperTranscriber().batch_size == 0
 
 
-def test_batch_size_is_reflected_in_the_recorded_model_name(monkeypatch):
+def test_batch_size_is_reflected_in_the_recorded_model_name():
     """The transcript records which mode produced it, because segment granularity differs and a
     book ingested either way is not interchangeable."""
-    sequential = WhisperTranscriber(batch_size=0)
-    batched = WhisperTranscriber(batch_size=8)
-    assert sequential.batch_size == 0 and batched.batch_size == 8
+    assert WhisperTranscriber(model_size="base", batch_size=0).transcript_model == (
+        "faster-whisper-base"
+    )
+    assert WhisperTranscriber(model_size="base", batch_size=8).transcript_model == (
+        "faster-whisper-base-batched8"
+    )
+
+
+def test_batched_decoding_without_vad_is_rejected_at_construction():
+    """The batched pipeline takes its clip timestamps from VAD and raises on anything longer than
+    30s without them. Both are documented knobs, so the pairing must fail before an ingestion
+    starts rather than hours into one."""
+    with pytest.raises(ValueError, match="requires the VAD filter"):
+        WhisperTranscriber(batch_size=8, vad_filter=False)
+
+
+def test_sequential_decoding_without_vad_is_allowed():
+    """Only the batched path depends on VAD; turning it off sequentially is a supported trade."""
+    assert WhisperTranscriber(batch_size=0, vad_filter=False).batch_size == 0
 
 
 def test_transcriber_does_not_load_the_model_on_construction():
@@ -112,6 +128,22 @@ def test_repeated_phrases_still_catches_a_loop_inside_formulaic_text():
     gap = " ".join(f"w{i}" for i in range(60))
     looped = " ".join([formula] * 4)
     assert repeated_phrases(f"{formula} {gap} {looped}", size=5, threshold=3)
+
+
+def test_repeated_phrases_catches_a_loop_whose_period_exceeds_the_ngram():
+    """A stuck decoder loops on a whole clause, not on five words, so the repeat period is the
+    length of the clause. Totalling every small gap in the transcript missed this shape entirely:
+    380 words of nothing but one repeated clause scored as clean."""
+    clause = "and then he said to me that it was the very same thing he had told her before now"
+    assert repeated_phrases(" ".join([clause] * 20), size=5, threshold=3)
+
+
+def test_repeated_phrases_ignores_a_refrain_doubled_at_intervals():
+    """A chorus sung twice through is deliberate. Totalling nearby repeats let three such pairs
+    add up to a loop, so only a run of consecutive close repeats counts."""
+    refrain = "sing we now of joy and gladness"
+    gap = " ".join(f"w{i}" for i in range(60))
+    assert repeated_phrases(f"{refrain} {refrain} {gap} " * 3, size=5, threshold=3) == ()
 
 
 def test_repeated_phrases_handles_text_shorter_than_the_window():

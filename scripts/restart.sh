@@ -50,7 +50,7 @@ docker_stack() {
   fi
   if [ "$do_stop_only" -eq 1 ]; then
     say "compose: stopping"
-    docker compose stop
+    docker compose stop || return 1
     return 0
   fi
 
@@ -58,12 +58,15 @@ docker_stack() {
   # silently do nothing.
   if [ -n "$(docker compose ps -q 2>/dev/null)" ]; then
     say "compose: restarting${targets:+ $targets}"
-    docker compose restart $targets
+    docker compose restart $targets || return 1
   else
     say "compose: nothing up yet, starting${targets:+ $targets}"
-    docker compose up -d $targets
+    docker compose up -d $targets || return 1
   fi
+  # Reported for the operator, but its status is not the one that matters — `ps` succeeds even
+  # when the stack it is describing failed to come up.
   docker compose ps
+  return 0
 }
 
 while [ $# -gt 0 ]; do
@@ -96,7 +99,10 @@ if [ "$do_status" -eq 1 ]; then
   exit 0
 fi
 
-[ -x "$PY" ] || die "$PY not found; create the virtualenv first (see README)"
+# Stopping needs no interpreter. Checking first would refuse to shut down a stack still holding
+# the ports at exactly the moment the virtualenv is being rebuilt.
+[ "$do_stop_only" -eq 1 ] || [ -x "$PY" ] || \
+  die "$PY not found; create the virtualenv first (see README)"
 
 # Nothing named: restart whatever is up. That is the common case -- the ports are occupied by
 # a previous run and the point is to reload the code, not to choose a topology.
@@ -138,7 +144,10 @@ for svc in $targets; do
     if [ "$do_stop_only" -eq 1 ]; then ollama_stop; else ollama_restart || failed="$failed ollama"; fi
     continue
   fi
-  stop_service "$svc"
+  if ! stop_service "$svc"; then
+    failed="$failed $svc"
+    continue
+  fi
   [ "$do_stop_only" -eq 1 ] && continue
   start_service "$svc" || failed="$failed $svc"
 done

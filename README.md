@@ -220,12 +220,26 @@ Interactive docs at `http://localhost:8001/docs`.
 | GET | `/vector-db/stats` | Index statistics for every book |
 | GET | `/vector-db/stats/{book_id}` | Index statistics for one book |
 
+### Uploading a book in several files
+
+Send every file in **one** request. Each request creates a new book, so uploading files separately
+produces one single-chapter book per file rather than one book with several chapters.
+
+Chapter order comes from the filenames, all-or-nothing: if every file yields a distinct number
+(`01-…`, `02-…`) those become the chapter numbers; if any file lacks one or two collide, all files
+fall back to filename order. A partial numbering is rejected deliberately, because it would silently
+reorder the book — and chapter numbers drive the spoiler filter.
+
+Filename order, not upload order, is authoritative. Upload order is not persisted, so honouring it
+during ingestion while the audio listing and reprocessing used filename order would assign the same
+file different chapters in different places.
+
 Ingestion is asynchronous because transcription takes minutes for long recordings — upload returns
 immediately and the job is polled:
 
 ```bash
 curl -X POST http://localhost:8001/upload-audio \
-  -F "files=@01-chapter.mp3" -F "files=@02-chapter.mp3" \
+  -F "files=@01-chapter.mp3" -F "files=@02-chapter.mp3" -F "files=@03-chapter.mp3" \
   -F "title=The Lighthouse at Kessel Point" -F "user_email=reader@example.com"
 
 curl http://localhost:8001/jobs/<job_id>

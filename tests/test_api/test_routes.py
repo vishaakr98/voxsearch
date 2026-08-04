@@ -327,3 +327,57 @@ def test_noisy_third_party_loggers_are_quieted():
 
     for name in ("httpx", "sentence_transformers"):
         assert logging.getLogger(name).level >= logging.WARNING, name
+
+
+def test_book_order_is_by_filename_not_arrival():
+    """Upload order is not persisted, so honouring it at ingest and losing it in the audio listing
+    and on reprocess would assign the same file different chapters by different code paths."""
+    from pathlib import Path
+
+    from app.api.routes import in_book_order
+
+    arrival = [Path("03-c.mp3"), Path("01-a.mp3"), Path("02-b.mp3")]
+    assert [p.name for p in in_book_order(arrival)] == ["01-a.mp3", "02-b.mp3", "03-c.mp3"]
+
+
+def test_book_order_is_case_insensitive():
+    from pathlib import Path
+
+    from app.api.routes import in_book_order
+
+    mixed = [Path("Beta.mp3"), Path("alpha.mp3")]
+    assert [p.name for p in in_book_order(mixed)] == ["alpha.mp3", "Beta.mp3"]
+
+
+def test_multiple_files_become_one_book_with_ordered_chapters(client, monkeypatch):
+    """One request, one book. Uploading separately would create a book per file, which is the
+    mistake the multi-file form exists to prevent."""
+    import io
+
+    import app.api.routes as routes
+
+    captured = {}
+
+    def fake_ingestion(services, job_id, book_id, title, author, user_email, audio):
+        captured["files"] = [p.name for p in audio]
+        captured["book_id"] = book_id
+        services.jobs.complete(job_id, "stubbed")
+
+    monkeypatch.setattr(routes, "run_ingestion", fake_ingestion)
+
+    # deliberately out of order in the request
+    response = client.post(
+        "/upload-audio",
+        files=[
+            ("files", ("03-third.wav", io.BytesIO(b"RIFF three"), "audio/wav")),
+            ("files", ("01-first.wav", io.BytesIO(b"RIFF one"), "audio/wav")),
+            ("files", ("02-second.wav", io.BytesIO(b"RIFF two"), "audio/wav")),
+        ],
+        data={"title": "Three Chapters"},
+    )
+    assert response.status_code == 202
+    body = response.json()
+
+    assert captured["files"] == ["01-first.wav", "02-second.wav", "03-third.wav"]
+    assert body["files"] == captured["files"], "the response must report the order actually used"
+    assert len({body["book_id"], captured["book_id"]}) == 1, "all files belong to one book"

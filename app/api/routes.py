@@ -36,6 +36,20 @@ router = APIRouter()
 Deps = Annotated[Services, Depends(get_services)]
 
 
+def in_book_order(paths) -> list[Path]:
+    """The single ordering rule for a book's audio files.
+
+    Ingestion, the audio listing, and reprocessing must agree, or the same file is assigned
+    different chapter numbers by different code paths — playback links point at the wrong file and
+    reprocessing reshuffles the book. Sorting by filename is chosen over upload order because
+    upload order is not persisted, so honouring it at ingest and losing it everywhere else would be
+    worse than ignoring it consistently.
+
+    Numbered filenames therefore decide chapter order; unnumbered files fall back to this sort.
+    """
+    return sorted(paths, key=lambda path: path.name.lower())
+
+
 def job_response(job: JobRecord) -> JobResponse:
     return JobResponse(
         job_id=job.job_id,
@@ -120,14 +134,15 @@ def upload_audio(
         shutil.rmtree(destination, ignore_errors=True)
         raise
 
+    ordered = in_book_order(saved)
     job = services.jobs.create(book_id=book_id, title=title, user_email=user_email)
     background.add_task(
-        run_ingestion, services, job.job_id, book_id, title, author, user_email, saved
+        run_ingestion, services, job.job_id, book_id, title, author, user_email, ordered
     )
     return UploadResponse(
         job_id=job.job_id,
         book_id=book_id,
-        files=[path.name for path in saved],
+        files=[path.name for path in ordered],
         message="accepted; poll /jobs/{job_id} for progress",
     )
 
@@ -142,10 +157,9 @@ def process_audio(services: Deps, background: BackgroundTasks, book_id: str) -> 
     two calls to ingest once.
     """
     book = services.metadata.get_book(book_id)
-    directory = services.upload_dir_for(book_id)
-    audio = sorted(
+    audio = in_book_order(
         path
-        for path in directory.glob("*")
+        for path in services.upload_dir_for(book_id).glob("*")
         if path.suffix.lower() in services.settings.audio_suffixes
     )
     if not audio:
@@ -359,7 +373,7 @@ def list_audio(services: Deps, book_id: str) -> list[AudioFile]:
     if services.metadata.get_book(book_id) is None:
         raise HTTPException(status_code=404, detail=f"unknown book {book_id!r}")
 
-    paths = sorted(
+    paths = in_book_order(
         path
         for path in services.upload_dir_for(book_id).glob("*")
         if path.suffix.lower() in services.settings.audio_suffixes

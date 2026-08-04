@@ -27,16 +27,33 @@ class QualityReport:
 
 
 def repeated_phrases(text: str, size: int, threshold: int) -> tuple[str, ...]:
-    """Finds n-grams repeated often enough to indicate a stuck decode.
+    """Finds n-grams repeated *close together*, which indicates a stuck decode.
 
-    A Whisper decoding loop emits the same clause over and over. Catching it directly is more
-    reliable than inferring it from compression ratio alone, and it names the offending phrase.
+    Frequency alone is the wrong test. Measured on a LibriVox recording of the Odyssey, the
+    Homeric formula "tell me, and tell me true" recurs three times and tripped the check —
+    epic verse, liturgy and song choruses all repeat deliberately.
+
+    A decoding loop repeats back to back ("and then he said and then he said"), while a
+    stylistic formula recurs at intervals. Distance between occurrences separates them, so a
+    repeat only counts when it lands within a few phrase-lengths of a previous one.
     """
     words = text.lower().split()
     if len(words) < size:
         return ()
-    grams = Counter(" ".join(words[i : i + size]) for i in range(len(words) - size + 1))
-    return tuple(gram for gram, count in grams.most_common() if count >= threshold)
+
+    positions: dict[str, list[int]] = {}
+    for index in range(len(words) - size + 1):
+        positions.setdefault(" ".join(words[index : index + size]), []).append(index)
+
+    span = size * 3
+    looping = []
+    for gram, where in positions.items():
+        nearby = 1 + sum(
+            1 for previous, current in zip(where, where[1:]) if current - previous <= span
+        )
+        if len(where) >= threshold and nearby >= threshold:
+            looping.append(gram)
+    return tuple(looping)
 
 
 def assess(transcript: Transcript) -> QualityReport:

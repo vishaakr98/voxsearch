@@ -54,8 +54,16 @@ the best available result.
 audio files -> detect chapters -> transcribe -> quality gate -> assemble book -> chunk -> embed -> index
 ```
 
-Transcription uses Faster-Whisper at roughly 18x realtime on an Apple M3, so a ten-hour audiobook
-takes about forty minutes. Chapter numbers come from filenames, all-or-nothing: if every file
+Transcription uses Faster-Whisper. Measured on an Apple M3 against a LibriVox recording, it runs
+at **5.6x realtime** sequentially — about two hours for a twelve-hour audiobook. Setting
+`VOXSEARCH_WHISPER_BATCH_SIZE=8` switches to batched decoding at **14.6x**, cutting that to roughly
+fifty minutes, at the cost of coarser segments (26 seconds average against 4), which means a citation
+can begin playback up to half a minute before the line it refers to. Off by default, because
+citation precision is a headline feature.
+
+Note that synthetic speech transcribes about three times faster than real narration, because natural
+variation triggers Whisper's fallback decoding. Benchmarks taken on text-to-speech audio are
+optimistic. Chapter numbers come from filenames, all-or-nothing: if every file
 yields a distinct number they are used, otherwise position order is, because a partial numbering
 would silently reorder the book.
 
@@ -69,6 +77,11 @@ reference transcript and a user upload has none. It uses Whisper's own reported 
 average log-probability, no-speech probability, and compression ratio, with the thresholds Whisper
 itself publishes for detecting a failed decode — plus repeated-n-gram detection, which names the
 looping phrase rather than merely flagging that something is wrong.
+
+Repetition is judged by proximity rather than frequency. A stuck decoder repeats a phrase back to
+back; epic verse, liturgy, and song choruses repeat deliberately at intervals. Counting occurrences
+alone flagged the Homeric formula "tell me, and tell me true" in a recording of the Odyssey, so only
+repeats landing within a few phrase-lengths of each other count.
 
 Chunking is token-aware against the embedding model's own tokenizer, splits hard at chapter
 boundaries and at silence gaps, and maps each chunk back to its source segments for timestamps.

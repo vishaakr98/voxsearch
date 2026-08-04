@@ -68,13 +68,16 @@ class WhisperTranscriber:
         device: str | None = None,
         compute_type: str | None = None,
         vad_filter: bool | None = None,
+        batch_size: int | None = None,
     ) -> None:
         settings = get_settings()
         self.model_size = model_size or settings.whisper_model
         self.device = device or settings.whisper_device
         self.compute_type = compute_type or settings.whisper_compute_type
         self.vad_filter = settings.whisper_vad_filter if vad_filter is None else vad_filter
+        self.batch_size = settings.whisper_batch_size if batch_size is None else batch_size
         self._model = None
+        self._pipeline = None
 
     @property
     def model(self):
@@ -87,6 +90,15 @@ class WhisperTranscriber:
             )
         return self._model
 
+    @property
+    def pipeline(self):
+        """Batched decoding, when enabled. Trades segment granularity for throughput."""
+        if self._pipeline is None:
+            from faster_whisper import BatchedInferencePipeline
+
+            self._pipeline = BatchedInferencePipeline(model=self.model)
+        return self._pipeline
+
     def transcribe(self, audio_path: str | Path) -> Transcript:
         path = Path(audio_path)
         if not path.exists():
@@ -94,7 +106,12 @@ class WhisperTranscriber:
 
         # VAD trimming matters for quality, not just speed: Whisper hallucinates confident text
         # over silence, and skipping non-speech removes the opportunity.
-        segments, info = self.model.transcribe(str(path), vad_filter=self.vad_filter)
+        if self.batch_size > 0:
+            segments, info = self.pipeline.transcribe(
+                str(path), batch_size=self.batch_size, vad_filter=self.vad_filter
+            )
+        else:
+            segments, info = self.model.transcribe(str(path), vad_filter=self.vad_filter)
 
         collected = tuple(
             TranscribedSegment(
@@ -109,7 +126,8 @@ class WhisperTranscriber:
         )
         return Transcript(
             segments=collected,
-            model=f"faster-whisper-{self.model_size}",
+            model=f"faster-whisper-{self.model_size}"
+            + (f"-batched{self.batch_size}" if self.batch_size else ""),
             language=getattr(info, "language", "en") or "en",
             duration=float(getattr(info, "duration", 0.0) or 0.0),
         )

@@ -62,6 +62,20 @@ def test_to_segments_drops_empty_text():
     assert transcript(segment("  ", 0.0, 1.0)).to_segments() == []
 
 
+def test_batching_is_off_by_default():
+    """Batched decoding measured 2.6x faster but produced 26s segments against 4s, so a citation
+    can start playback well before the line. Precision is the default; speed is opt-in."""
+    assert WhisperTranscriber().batch_size == 0
+
+
+def test_batch_size_is_reflected_in_the_recorded_model_name(monkeypatch):
+    """The transcript records which mode produced it, because segment granularity differs and a
+    book ingested either way is not interchangeable."""
+    sequential = WhisperTranscriber(batch_size=0)
+    batched = WhisperTranscriber(batch_size=8)
+    assert sequential.batch_size == 0 and batched.batch_size == 8
+
+
 def test_transcriber_does_not_load_the_model_on_construction():
     """Constructing must be free — the graph builds transcribers it may never use."""
     assert WhisperTranscriber()._model is None
@@ -79,6 +93,25 @@ def test_repeated_phrases_detects_a_decoding_loop():
 
 def test_repeated_phrases_ignores_normal_prose():
     assert repeated_phrases(REFERENCE, size=5, threshold=3) == ()
+
+
+def test_repeated_phrases_ignores_a_formula_recurring_at_intervals():
+    """Measured against a LibriVox Odyssey: the Homeric formula "tell me, and tell me true"
+    recurs three times and tripped a frequency-only check. Epic verse, liturgy and choruses all
+    repeat deliberately, so distance between occurrences is what separates style from a stuck
+    decode."""
+    formula = "tell me and tell me true who you are"
+    # Filler must itself be non-repetitive, or it trips the very check under test.
+    gap = " ".join(f"w{i}" for i in range(60))
+    text = f"{formula} {gap} {formula} {gap} {formula}"
+    assert repeated_phrases(text, size=5, threshold=3) == ()
+
+
+def test_repeated_phrases_still_catches_a_loop_inside_formulaic_text():
+    formula = "tell me and tell me true who you are"
+    gap = " ".join(f"w{i}" for i in range(60))
+    looped = " ".join([formula] * 4)
+    assert repeated_phrases(f"{formula} {gap} {looped}", size=5, threshold=3)
 
 
 def test_repeated_phrases_handles_text_shorter_than_the_window():

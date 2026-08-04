@@ -28,6 +28,12 @@ class Settings(BaseSettings):
     # Apple Silicon and quantisation is where the speed comes from.
     whisper_compute_type: str = "int8"
     whisper_vad_filter: bool = True
+    # 0 runs Whisper sequentially. A positive value uses faster-whisper's batched pipeline, which
+    # measured 14.6x realtime against 5.6x on a LibriVox recording — 48 minutes instead of 127 for
+    # a 12-hour book. The cost is coarser segments (26s average versus 4s), so a citation can start
+    # playback up to ~26s before the line it refers to. Off by default: citation precision is a
+    # headline feature, and this is a per-book decision, not a global one.
+    whisper_batch_size: int = 0
 
     # Whisper's own published decoding thresholds, reused rather than invented. OpenAI derived
     # them empirically to detect failed decodes, which is exactly what the gate needs.

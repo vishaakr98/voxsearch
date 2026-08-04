@@ -316,3 +316,14 @@ def test_refusal_offers_no_playback_links(client):
     ).json()
     if "no mention" in body["answer"].lower():
         assert body["audio_references"] == []
+
+
+def test_noisy_third_party_loggers_are_quieted():
+    """Model loading alone emits ~25 httpx INFO lines; at INFO they bury the application's own
+    logs and put model-hub URLs into production output."""
+    import logging
+
+    import app.main  # noqa: F401 - importing configures logging
+
+    for name in ("httpx", "sentence_transformers"):
+        assert logging.getLogger(name).level >= logging.WARNING, name

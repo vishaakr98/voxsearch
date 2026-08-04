@@ -4,7 +4,10 @@ Agentic RAG engine for audio content. Give it audio files and it transcribes, in
 answers natural-language questions about them, with citations back to the exact chapter and
 timestamp.
 
-Runs entirely locally — no cloud services, no API keys, no per-query cost.
+Runs entirely locally — no cloud services, no API keys, no per-query cost. Transcription,
+embedding, and generation all happen on your machine, so no audio or question ever leaves it. The
+one exception is model loading, which contacts Hugging Face to revalidate its cache; set
+`VOXSEARCH_OFFLINE_MODELS=true` once models are cached to load from disk only.
 
 **Work in progress.** The pipeline works end to end over HTTP: upload audio, poll the job,
 ask questions. There is no user interface and no containerisation yet. See [Status](#status).
@@ -208,7 +211,8 @@ Interactive docs at `http://localhost:8001/docs`.
 | GET | `/books/{book_id}` | Book detail with chapter list |
 | DELETE | `/books/{book_id}` | Remove a book, its chunks, and its index |
 | POST | `/qa/ask` | Ask a question |
-| GET | `/vector-db/stats` | Index statistics, all books or one |
+| GET | `/vector-db/stats` | Index statistics for every book |
+| GET | `/vector-db/stats/{book_id}` | Index statistics for one book |
 
 Ingestion is asynchronous because transcription takes minutes for long recordings — upload returns
 immediately and the job is polled:

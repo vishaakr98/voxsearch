@@ -13,6 +13,11 @@ class Settings(BaseSettings):
     embedding_device: str = "auto"
     embedding_batch_size: int = 64
 
+    # Model loading normally contacts Hugging Face to check the cache is current, which is the
+    # only network traffic the service makes. Set true once models are cached to load from disk
+    # only — required for a genuinely offline deployment, and faster to start.
+    offline_models: bool = False
+
     chunk_size_tokens: int = 254
     chunk_overlap_ratio: float = 0.20
     silence_gap_seconds: float = 2.0

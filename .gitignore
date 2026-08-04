@@ -1,8 +1,14 @@
 .venv/
 __pycache__/
 *.py[cod]
+.pytest_cache/
 .DS_Store
 .env
+
+# Tool-local state. Listed here rather than relying on a global gitignore, so the
+# repository is self-sufficient for anyone who clones it.
+.claude/settings.local.json
+.claude/worktrees/
 
 learnings/
 VOXSEARCH_SPEC.md

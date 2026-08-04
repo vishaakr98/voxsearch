@@ -10,6 +10,12 @@ from app.api.routes import router
 from app.config import Settings
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+
+# These log every outbound request at INFO, and model loading alone makes dozens. Left at INFO
+# they bury the application's own lines and leak model-hub URLs into production logs.
+for noisy in ("httpx", "httpcore", "sentence_transformers", "urllib3", "filelock"):
+    logging.getLogger(noisy).setLevel(logging.WARNING)
+
 logger = logging.getLogger(__name__)
 
 DESCRIPTION = """Ask questions about audio recordings and get answers cited to chapter and

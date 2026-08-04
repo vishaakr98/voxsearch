@@ -59,3 +59,17 @@ def test_similar_text_scores_higher_than_unrelated(embedder):
     related = embedder.encode(["he had served the light for thirty-one years"])[0]
     unrelated = embedder.encode(["quarterly revenue grew by twelve percent"])[0]
     assert float(query @ related) > float(query @ unrelated)
+
+
+def test_offline_mode_sets_the_hub_flag(monkeypatch):
+    """The service's only outbound traffic is cache revalidation at model load; offline mode is
+    what makes 'runs entirely locally' literally true."""
+    import os
+
+    from app.config import Settings
+    import app.nodes.embedding.embed as embed_module
+
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.setattr(embed_module, "get_settings", lambda: Settings(offline_models=True))
+    embed_module.Embedder(device="cpu")
+    assert os.environ.get("HF_HUB_OFFLINE") == "1"

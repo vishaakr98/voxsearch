@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from typing import Sequence
 
 import numpy as np
@@ -27,6 +28,10 @@ class Embedder:
         self.model_name = model_name or settings.embedding_model
         self.device = resolve_device(device or settings.embedding_device)
         self.batch_size = batch_size or settings.embedding_batch_size
+        if settings.offline_models:
+            # Loading otherwise makes ~25 requests to the model hub to revalidate the cache,
+            # which is the service's only outbound traffic and its only startup dependency.
+            os.environ.setdefault("HF_HUB_OFFLINE", "1")
         self._model = SentenceTransformer(self.model_name, device=self.device)
 
     @property

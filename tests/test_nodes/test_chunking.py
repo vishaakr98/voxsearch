@@ -119,3 +119,67 @@ def test_reassembled_chunks_cover_the_whole_transcript(tokenizer, kessel_segment
     for segment in kessel_segments:
         head = " ".join(segment.text.split()[:3])
         assert head in joined
+
+
+RUNON = (
+    "Tell me, O Muse, of that ingenious hero who travelled far and wide after he had sacked "
+    "the famous town of Troy, and many cities did he visit whose manners and customs he learned, "
+    "and many were the sufferings extraordinarily encountered by unquestionably indefatigable "
+    "Odysseus upon the incomprehensibly tempestuous sea while seeking to preserve his own life "
+    "and bring his men safely home, "
+) * 6
+
+
+def test_long_sentence_never_exceeds_the_budget(tokenizer):
+    """Regression. Cutting a run-on sentence at an arbitrary token boundary orphaned a word
+    fragment, and WordPiece is word-local — "tempestuous" is `tempest ##uous` in place, but a
+    leftover "uous" is not one token. A 254-token budget produced 255, tripping the embedder's
+    256-token assertion and failing an ingestion at chunk 148.
+    """
+    chunker = Chunker(tokenizer, size_tokens=254, overlap_tokens=50)
+    chunks = chunker.chunk([Segment(text=RUNON, start=0.0, end=300.0)])
+
+    assert len(chunks) > 1, "the sentence must actually be split for this to test anything"
+    for chunk in chunks:
+        actual = len(tokenizer.encode(chunk.text, add_special_tokens=False))
+        assert actual <= 254, f"{actual} tokens in {chunk.text[:60]!r}"
+
+
+def test_reported_token_count_matches_the_stored_text(tokenizer):
+    """A count that disagrees with the text would mislead every downstream budget calculation."""
+    chunker = Chunker(tokenizer, size_tokens=254, overlap_tokens=50)
+    for chunk in chunker.chunk([Segment(text=RUNON, start=0.0, end=300.0)]):
+        assert chunk.token_count == len(tokenizer.encode(chunk.text, add_special_tokens=False))
+
+
+def test_splits_land_between_words(tokenizer):
+    """The property that makes token counts additive: every boundary falls between words, so no
+    chunk begins or ends with a word fragment."""
+    chunker = Chunker(tokenizer, size_tokens=254, overlap_tokens=50)
+    chunks = chunker.chunk([Segment(text=RUNON, start=0.0, end=300.0)])
+
+    whole_words = set(RUNON.replace(",", " ").split())
+    for chunk in chunks:
+        first, last = chunk.text.split()[0], chunk.text.split()[-1]
+        assert first.strip(",.") in {w.strip(",.") for w in whole_words}, f"starts mid-word: {first!r}"
+        assert last.strip(",.") in {w.strip(",.") for w in whole_words}, f"ends mid-word: {last!r}"
+
+
+def test_a_single_word_longer_than_the_budget_still_terminates(tokenizer):
+    """No word boundary exists to cut at, so the loop must fall back to a token boundary rather
+    than spin."""
+    chunker = Chunker(tokenizer, size_tokens=16, overlap_tokens=0)
+    chunks = chunker.chunk([Segment(text="supercalifragilistic" * 40, start=0.0, end=5.0)])
+    assert chunks
+    for chunk in chunks:
+        assert len(tokenizer.encode(chunk.text, add_special_tokens=False)) <= 16
+
+
+def test_budget_is_enforced_against_size_not_the_tokenizer_maximum(tokenizer):
+    """`model_max_length` reports 512 for this tokenizer while the embedding model accepts 256 —
+    the same distinction behind the original 512-vs-256 truncation bug. The chunker's contract is
+    its own budget."""
+    chunker = Chunker(tokenizer, size_tokens=64, overlap_tokens=0)
+    assert tokenizer.model_max_length > 64
+    for chunk in chunker.chunk([Segment(text=RUNON, start=0.0, end=300.0)]):
+        assert len(tokenizer.encode(chunk.text, add_special_tokens=False)) <= 64

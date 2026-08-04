@@ -95,7 +95,7 @@ class Chunker:
         for group in self._unit_groups(text, spans, token_starts):
             for begin, end, tokens in _pack(group, self.size, self.overlap):
                 lo, hi = group[begin].start, group[end - 1].end
-                body = text[lo:hi].strip()
+                body = self._fit_budget(text[lo:hi].strip())
                 if not body:
                     continue
                 # Timestamps come from the segments the range touches, not from the range
@@ -107,7 +107,10 @@ class Chunker:
                         chapter_id=chapter_id,
                         start_time=covered[0].start,
                         end_time=covered[-1].end,
-                        token_count=tokens,
+                        # Counted from the kept text, not the packing estimate: _fit_budget may
+                        # have trimmed, and a stored count that disagrees with the text would
+                        # mislead every downstream budget calculation.
+                        token_count=self._length(body),
                     )
                 )
         return chunks
@@ -148,33 +151,82 @@ class Chunker:
             if start in hard and current:
                 groups.append(current)
                 current = []
-            current.extend(self._split_oversized(start, end, token_starts))
+            current.extend(self._split_oversized(text, start, end, token_starts))
         if current:
             groups.append(current)
         return groups
 
-    def _split_oversized(self, start: int, end: int, token_starts: list[int]) -> list[_Unit]:
-        """Cuts a span longer than one chunk into size-token pieces at token boundaries.
+    def _split_oversized(
+        self, text: str, start: int, end: int, token_starts: list[int]
+    ) -> list[_Unit]:
+        """Cuts a span longer than one chunk into pieces, splitting only between words.
 
         Without this a single run-on sentence would become a unit no chunk could hold, and
         packing — which never splits a unit — would emit an oversized chunk.
+
+        Cutting at an arbitrary token boundary is not safe. WordPiece is **word-local**: it splits
+        on whitespace first, then matches greedily within each word, so token counts are additive
+        across pieces only when every boundary falls between words. An orphaned fragment
+        re-tokenises into more pieces alone than it contributed in context — "tempestuous" is
+        `tempest ##uous` in place, but a leftover "uous" is not one token.
+
+        Measured before this fix: a chunk budgeted at 254 tokens re-tokenised to 255 and tripped
+        the embedder's 256-token assertion, failing an ingestion at chunk 148.
         """
         total = self._count(token_starts, start, end)
         if total <= self.size:
             return [_Unit(start, end, total)]
 
-        # Token index range covering the span: first is its first token, last one past its
-        # last. Piece edges snap to token_starts, except the outermost two, which keep the
-        # original span edges so no characters are lost to the gap between tokens.
-        first = bisect_left(token_starts, start)
         last = bisect_left(token_starts, end)
-        pieces = []
-        for cut in range(first, last, self.size):
-            piece_start = token_starts[cut] if cut > first else start
-            stop = cut + self.size
-            piece_end = token_starts[stop] if stop < last else end
-            pieces.append(_Unit(piece_start, piece_end, min(self.size, last - cut)))
+        pieces: list[_Unit] = []
+        cursor = start
+        while cursor < end:
+            stop_index = bisect_left(token_starts, cursor) + self.size
+            if stop_index >= last:
+                piece_end = end
+            else:
+                piece_end = _word_start_at_or_before(text, token_starts[stop_index], cursor)
+                if piece_end <= cursor:
+                    # A single word longer than the entire budget. Cutting inside it is the only
+                    # way to make progress; the final budget check trims any overshoot.
+                    piece_end = token_starts[stop_index]
+            pieces.append(_Unit(cursor, piece_end, self._count(token_starts, cursor, piece_end)))
+            cursor = piece_end
         return pieces
+
+    def _fit_budget(self, body: str) -> str:
+        """Last line of defence: drop trailing words until the text really fits `size` tokens.
+
+        Compares content tokens against `size`, deliberately not against the tokenizer's
+        `model_max_length` — that reports 512 for this tokenizer while the embedding model accepts
+        256, the distinction that caused the original 512-vs-256 truncation bug. The chunker's
+        contract is its own budget, and the embedder asserts its own limit separately.
+
+        The word-boundary rule above should make this a no-op. It exists because the cost of being
+        wrong is a failed multi-hour ingestion rather than a marginally short chunk, so the chunker
+        guarantees the invariant instead of trusting it.
+        """
+        if self._length(body) <= self.size:
+            return body
+        words = body.split()
+        while words and self._length(" ".join(words)) > self.size:
+            words.pop()
+        return " ".join(words)
+
+    def _length(self, body: str) -> int:
+        return len(self._tokenizer.encode(body, add_special_tokens=False))
+
+
+def _word_start_at_or_before(text: str, position: int, floor: int) -> int:
+    """The start of the word containing `position`, or `floor` if none is found above it.
+
+    Cutting here keeps whole words on both sides, which is what makes WordPiece token counts
+    additive across the cut.
+    """
+    index = position
+    while index > floor and not text[index - 1].isspace():
+        index -= 1
+    return index
 
 
 def _concatenate(segments: Sequence[Segment]) -> tuple[str, list[tuple[int, int, Segment]]]:

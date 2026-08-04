@@ -21,3 +21,6 @@ mlruns/
 mlflow.db
 *.sqlite
 *.db
+
+# Runtime logs written by scripts/restart.sh.
+logs/

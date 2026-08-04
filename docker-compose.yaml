@@ -1,0 +1,77 @@
+# Deployment and reproducibility, not local development.
+#
+# On macOS, Docker runs a Linux VM with no Metal access, so Whisper and Ollama fall back to plain
+# CPU and inference is several times slower than running them natively. Develop with a local
+# virtualenv; use this to hand someone a working system.
+
+name: voxsearch
+
+services:
+  ollama:
+    image: ollama/ollama:latest
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_models:/root/.ollama
+    healthcheck:
+      # `ollama list` succeeds only once the server is actually serving, unlike a port check.
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    restart: unless-stopped
+
+  api:
+    build: .
+    ports:
+      - "8001:8001"
+    environment:
+      VOXSEARCH_LLM_HOST: http://ollama:11434
+      VOXSEARCH_DATA_DIR: /srv/data
+      VOXSEARCH_FAISS_STORE_DIR: /srv/faiss_store
+      VOXSEARCH_DATABASE_PATH: /srv/data/voxsearch.db
+      # Whisper is CPU-only in a container regardless, and MPS is unavailable here.
+      VOXSEARCH_EMBEDDING_DEVICE: cpu
+    volumes:
+      - api_data:/srv/data
+      - api_index:/srv/faiss_store
+      # Models are ~5 GB across Whisper and the embedder. A named volume keeps them across
+      # rebuilds, so changing a line of code does not re-download them.
+      - model_cache:/models
+    depends_on:
+      ollama:
+        condition: service_healthy
+    restart: unless-stopped
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "8501:8501"
+    environment:
+      # Reached over the compose network; the browser uses the published port instead, which is
+      # why the frontend fetches audio server-side rather than handing the player a URL.
+      VOXSEARCH_API_URL: http://api:8001
+    depends_on:
+      api:
+        condition: service_started
+    restart: unless-stopped
+
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v3.4.0
+    ports:
+      - "5001:5000"
+    command: >
+      mlflow server --host 0.0.0.0 --port 5000
+      --backend-store-uri sqlite:////mlflow/mlflow.db
+      --default-artifact-root /mlflow/artifacts
+    volumes:
+      - mlflow_data:/mlflow
+    restart: unless-stopped
+
+volumes:
+  ollama_models:
+  model_cache:
+  api_data:
+  api_index:
+  mlflow_data:

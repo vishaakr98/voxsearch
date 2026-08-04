@@ -1,0 +1,389 @@
+from __future__ import annotations
+
+import time
+
+import streamlit as st
+
+import api
+from format import playback_offset, progress_summary, stage_label, timestamp
+
+st.set_page_config(page_title="VoxSearch", page_icon="🎧", layout="wide")
+
+
+def init_state() -> None:
+    st.session_state.setdefault("api_url", api.DEFAULT_BASE_URL)
+    st.session_state.setdefault("user_email", "reader@example.com")
+    st.session_state.setdefault("history", {})
+    st.session_state.setdefault("job_id", None)
+
+
+def sidebar() -> tuple[dict | None, int, float]:
+    """Returns the selected book and the listener's progress.
+
+    Progress lives in the sidebar rather than the chat because it applies to every question, and
+    burying the control that decides what the assistant may reveal would make spoiler leaks feel
+    like the assistant's fault.
+    """
+    with st.sidebar:
+        st.title("🎧 VoxSearch")
+
+        with st.expander("Connection", expanded=False):
+            st.text_input("API URL", key="api_url")
+            st.text_input("Your email", key="user_email")
+
+        try:
+            status = api.health()
+        except api.ApiError as error:
+            st.error(str(error))
+            st.stop()
+
+        if status["llm_available"]:
+            st.caption(f"Model: {status['llm_model']} · ready")
+        else:
+            st.warning(
+                f"{status['llm_model']} is unreachable. Questions still return the relevant "
+                "passages, but no written answer."
+            )
+
+        try:
+            books = api.list_books()
+        except api.ApiError as error:
+            st.error(str(error))
+            st.stop()
+
+        if not books:
+            st.info("No books yet. Add one from the Upload tab.")
+            return None, 0, 0.0
+
+        labels = {f"{b['title']} ({b['chapter_count']} ch)": b for b in books}
+        chosen = labels[st.selectbox("Book", list(labels))]
+
+        st.divider()
+        st.subheader("How far have you listened?")
+        st.caption("Answers never reveal anything past this point.")
+
+        chapters = chosen["chapter_count"]
+        mode = st.radio("Limit by", ["Nothing — show me everything", "Chapter", "Time"])
+
+        until_chapter, until_time = 0, 0.0
+        if mode == "Chapter" and chapters > 0:
+            until_chapter = st.slider("Up to and including chapter", 1, max(chapters, 1), chapters)
+        elif mode == "Time":
+            total = int(chosen["duration_seconds"]) or 1
+            until_time = float(
+                st.slider("Up to", 0, total, total, format="%ds", help="seconds into the book")
+            )
+            st.caption(f"= {timestamp(until_time)} of {timestamp(total)}")
+
+        return chosen, until_chapter, until_time
+
+
+def render_answer(book_id: str, result: dict) -> None:
+    st.markdown(result["answer"])
+
+    references = result.get("audio_references") or []
+    if references:
+        st.caption("Listen to the passages this answer cites:")
+        audio_files = {a["chapter_id"]: a["filename"] for a in _audio_index(book_id)}
+        for reference in references:
+            filename = audio_files.get(reference["chapter_id"])
+            label = f"Chapter {reference['chapter_id']} at {timestamp(reference['start_time'])}"
+            if not filename:
+                st.caption(f"· {label} (audio not stored)")
+                continue
+            with st.expander(label):
+                payload = api.audio_bytes(api.base_url(), book_id, filename)
+                if payload is None:
+                    st.caption("Audio could not be loaded.")
+                else:
+                    st.audio(
+                        payload,
+                        start_time=playback_offset(
+                            reference["start_time"],
+                            _chapter_start(book_id, reference["chapter_id"]),
+                        ),
+                    )
+
+    checks = result.get("self_check") or {}
+    with st.expander("How this answer was produced"):
+        left, right = st.columns(2)
+        left.metric("Time", f"{result['elapsed_seconds']}s")
+        left.metric("Passages searched", f"{result['chunks_visible']} of {result['chunks_total']}")
+        right.metric("Question type", f"{result['query_type']} / {result['query_scope']}")
+        right.metric("Retries", f"{result['requery_count']} search, {result['retry_count']} answer")
+
+        if checks.get("skipped"):
+            st.caption("Verification skipped — no written answer was generated.")
+        elif checks:
+            st.caption(
+                f"Verification: {'passed' if checks.get('passed') else 'failed'} · "
+                f"claims checked {checks.get('claims_examined', 0)} · "
+                f"citation coverage {checks.get('citation_coverage', 0):.0%}"
+            )
+            if checks.get("unsupported_claims"):
+                st.warning(f"Unsupported: {'; '.join(checks['unsupported_claims'][:3])}")
+            if checks.get("invented_citations"):
+                st.error(f"Invented citations: {', '.join(checks['invented_citations'])}")
+
+        for warning in result.get("warnings") or []:
+            st.caption(f"· {warning}")
+
+        for chunk in result.get("retrieved") or []:
+            st.markdown(
+                f"**Ch {chunk['chapter_id']} · {timestamp(chunk['start_time'])}** "
+                f"(similarity {chunk['score']:.2f})  \n{chunk['text']}"
+            )
+
+
+@st.cache_data(show_spinner=False, ttl=300)
+def _audio_index(book_id: str) -> list[dict]:
+    try:
+        return api.list_audio(book_id)
+    except api.ApiError:
+        return []
+
+
+@st.cache_data(show_spinner=False, ttl=300)
+def _chapter_starts(book_id: str) -> dict[int, float]:
+    try:
+        detail = api.get_book(book_id)
+    except api.ApiError:
+        return {}
+    return {c["chapter_id"]: c["start_time"] for c in detail.get("chapters", [])}
+
+
+def _chapter_start(book_id: str, chapter_id: int) -> float:
+    return _chapter_starts(book_id).get(chapter_id, 0.0)
+
+
+def chat_tab(book: dict, until_chapter: int, until_time: float) -> None:
+    book_id = book["book_id"]
+    history = st.session_state.history.setdefault(book_id, [])
+
+    st.caption(
+        f"Asking about **{book['title']}** · {progress_summary(until_chapter, until_time)}"
+    )
+
+    for entry in history:
+        with st.chat_message("user"):
+            st.write(entry["question"])
+        with st.chat_message("assistant"):
+            render_answer(book_id, entry["result"])
+
+    question = st.chat_input("Ask about this recording")
+    if not question:
+        return
+
+    with st.chat_message("user"):
+        st.write(question)
+    with st.chat_message("assistant"):
+        with st.spinner("Searching the recording..."):
+            try:
+                result = api.ask(
+                    question, book_id, until_chapter, until_time, st.session_state.user_email
+                )
+            except api.ApiError as error:
+                st.error(str(error))
+                return
+        render_answer(book_id, result)
+
+    history.append({"question": question, "result": result})
+
+
+def upload_tab() -> None:
+    st.subheader("Add a recording")
+    st.caption(
+        "Number the files so chapters are detected in order — `01-chapter.mp3`, "
+        "`02-chapter.mp3`. Without numbers, upload order is used."
+    )
+
+    with st.form("upload"):
+        files = st.file_uploader(
+            "Audio files", accept_multiple_files=True,
+            type=["mp3", "m4a", "m4b", "wav", "aiff", "aif", "flac", "ogg", "opus", "mp4"],
+        )
+        title = st.text_input("Title")
+        author = st.text_input("Author or narrator")
+        submitted = st.form_submit_button("Upload and process")
+
+    if submitted:
+        if not files:
+            st.error("Choose at least one audio file.")
+        elif not title.strip():
+            st.error("A title is required.")
+        else:
+            try:
+                job = api.upload(files, title.strip(), author.strip(), st.session_state.user_email)
+                st.session_state.job_id = job["job_id"]
+                st.success(f"Processing {len(job['files'])} file(s).")
+            except api.ApiError as error:
+                st.error(str(error))
+
+    if st.session_state.job_id:
+        watch_job(st.session_state.job_id)
+
+
+def watch_job(job_id: str) -> None:
+    """Polls until the job reaches a terminal state.
+
+    Transcription runs at roughly 18x realtime, so an hour of audio takes minutes — the stage name
+    is shown rather than a spinner so it is clear the wait is progress and not a hang.
+    """
+    st.divider()
+    progress = st.progress(0.0)
+    label = st.empty()
+
+    for _ in range(600):
+        try:
+            job = api.get_job(job_id)
+        except api.ApiError as error:
+            label.error(str(error))
+            return
+
+        progress.progress(job["progress"])
+        label.write(f"**{stage_label(job['stage'])}** — {job['detail'] or '...'}")
+
+        if job["status"] == "complete":
+            st.success(job["detail"] or "Ready to ask questions.")
+            st.session_state.job_id = None
+            # Chapter boundaries and the audio file list both change on re-ingestion, and stale
+            # values would seek playback to the wrong offset.
+            _audio_index.clear()
+            _chapter_starts.clear()
+            return
+        if job["status"] == "failed":
+            st.error(job["error"] or "Processing failed.")
+            st.session_state.job_id = None
+            return
+        time.sleep(2)
+
+    label.warning("Still processing. Check the Admin tab for the latest status.")
+
+
+def library_tab() -> None:
+    st.subheader("Library")
+    try:
+        books = api.list_books()
+    except api.ApiError as error:
+        st.error(str(error))
+        return
+
+    if not books:
+        st.info("Nothing here yet.")
+        return
+
+    for book in books:
+        with st.expander(f"{book['title']} — {book['author'] or 'unknown'}"):
+            columns = st.columns(4)
+            columns[0].metric("Chapters", book["chapter_count"])
+            columns[1].metric("Passages", book["chunk_count"])
+            columns[2].metric("Length", timestamp(book["duration_seconds"]))
+            columns[3].metric("Added", book["created_at"][:10])
+
+            detail = api.get_book(book["book_id"])
+            st.dataframe(
+                [
+                    {
+                        "Chapter": c["chapter_id"],
+                        "Passages": c["chunk_count"],
+                        "Starts": timestamp(c["start_time"]),
+                        "Ends": timestamp(c["end_time"]),
+                    }
+                    for c in detail["chapters"]
+                ],
+                hide_index=True,
+                width="stretch",
+            )
+            st.caption(
+                f"Transcribed with {detail['transcription_model']} · "
+                f"embedded with {detail['embedding_model']}"
+            )
+
+            left, right = st.columns(2)
+            if left.button("Re-process audio", key=f"re-{book['book_id']}"):
+                try:
+                    job = api.reprocess(book["book_id"])
+                    st.session_state.job_id = job["job_id"]
+                    st.info("Re-processing started — see the Upload tab for progress.")
+                except api.ApiError as error:
+                    st.error(str(error))
+            if right.button("Delete", key=f"del-{book['book_id']}", type="secondary"):
+                try:
+                    api.delete_book(book["book_id"])
+                    st.session_state.history.pop(book["book_id"], None)
+                    st.rerun()
+                except api.ApiError as error:
+                    st.error(str(error))
+
+
+def admin_tab() -> None:
+    st.subheader("Service")
+    try:
+        status = api.health()
+    except api.ApiError as error:
+        st.error(str(error))
+        return
+
+    columns = st.columns(4)
+    columns[0].metric("Books", status["books"])
+    columns[1].metric("Embeddings", status["embedding_model"])
+    columns[2].metric("Transcription", status["transcription_model"])
+    columns[3].metric(
+        "Answer model", status["llm_model"], "ready" if status["llm_available"] else "unavailable"
+    )
+
+    st.subheader("Indexes")
+    try:
+        stats = api.index_stats()
+    except api.ApiError as error:
+        st.error(str(error))
+        stats = []
+    if stats:
+        st.dataframe(stats, hide_index=True, width="stretch")
+    else:
+        st.caption("No indexes built yet.")
+
+    st.subheader("Recent jobs")
+    try:
+        jobs = api.list_jobs(st.session_state.user_email)
+    except api.ApiError as error:
+        st.error(str(error))
+        return
+    if not jobs:
+        st.caption("No jobs for this email.")
+        return
+    st.dataframe(
+        [
+            {
+                "Status": job["status"],
+                "Stage": job["stage"],
+                "Book": job["title"] or job["book_id"],
+                "Detail": job["detail"] or job["error"],
+                "Updated": job["updated_at"],
+            }
+            for job in jobs
+        ],
+        hide_index=True,
+        width="stretch",
+    )
+
+
+def main() -> None:
+    init_state()
+    book, until_chapter, until_time = sidebar()
+
+    chat, library, upload, admin = st.tabs(["Ask", "Library", "Upload", "Admin"])
+    with chat:
+        if book:
+            chat_tab(book, until_chapter, until_time)
+        else:
+            st.info("Add a recording first.")
+    with library:
+        library_tab()
+    with upload:
+        upload_tab()
+    with admin:
+        admin_tab()
+
+
+main()

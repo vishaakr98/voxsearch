@@ -1,0 +1,45 @@
+"""Pure presentation helpers, deliberately free of Streamlit.
+
+Kept separate from app.py for two reasons: these are the only parts with logic worth asserting
+directly, and `frontend/app.py` collides with the backend's `app` package on import, so a module
+that must be importable by name cannot live there.
+"""
+
+from __future__ import annotations
+
+STAGE_LABELS = {
+    "queued": "Queued",
+    "transcribing": "Transcribing audio",
+    "validating": "Checking transcript quality",
+    "chunking": "Splitting into passages",
+    "embedding": "Building embeddings",
+    "indexing": "Writing the index",
+    "done": "Done",
+}
+
+
+def timestamp(seconds: float) -> str:
+    minutes, remainder = divmod(int(seconds), 60)
+    return f"{minutes}:{remainder:02d}"
+
+
+def stage_label(stage: str) -> str:
+    return STAGE_LABELS.get(stage, stage)
+
+
+def playback_offset(citation_start: float, chapter_start: float) -> int:
+    """Converts a book-absolute citation into an offset within its chapter's audio file.
+
+    Citations are book-absolute because the index requires globally increasing time, but each
+    uploaded file restarts at zero. Seeking with the raw citation would land further into the
+    chapter the later it appears in the book — by an hour, deep into a long recording.
+    """
+    return max(int(citation_start - chapter_start), 0)
+
+
+def progress_summary(until_chapter: int, until_time: float) -> str:
+    if until_chapter:
+        return f"up to chapter {until_chapter}"
+    if until_time:
+        return f"up to {timestamp(until_time)}"
+    return "everything"

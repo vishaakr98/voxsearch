@@ -100,6 +100,12 @@ class AskResponse(BaseModel):
     elapsed_seconds: float = 0.0
 
 
+class AudioFile(BaseModel):
+    filename: str
+    chapter_id: int
+    size_bytes: int
+
+
 class IndexStats(BaseModel):
     book_id: str
     vectors: int

@@ -1,0 +1,28 @@
+.git
+.gitignore
+.venv
+.pytest_cache
+__pycache__
+*.py[cod]
+.DS_Store
+.claude
+.env
+
+# Private to this machine, and must never reach an image
+learnings
+VOXSEARCH_SPEC.md
+
+# Runtime state belongs in volumes, not in the image
+data/uploads
+data/transcriptions
+data/validation
+faiss_store
+mlruns
+mlflow.db
+*.db
+*.sqlite
+
+tests
+evaluation
+frontend
+README.md

@@ -1,16 +1,19 @@
 from __future__ import annotations
 
 import logging
+import mimetypes
 import shutil
 import time
 from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
 
 from app.api.deps import Services, get_services, make_book_id
 from app.api.models import (
     AskRequest,
+    AudioFile,
     AskResponse,
     BookDetail,
     BookSummary,
@@ -21,6 +24,7 @@ from app.api.models import (
     RetrievedChunk,
     UploadResponse,
 )
+from app.nodes.chunking.chapter_detect import detect_chapters
 from app.graphs.states import new_query_state
 from app.nodes.generation.self_check import citations
 from app.services.ingestion import IngestionError, ingest_book
@@ -343,3 +347,46 @@ def index_stats_for(services: Deps, book_id: str) -> IndexStats:
         return IndexStats(book_id=book_id, **services.index_for(book_id).stats())
     except (KeyError, IngestionError):
         raise HTTPException(status_code=404, detail=f"no index for book {book_id!r}")
+
+
+@router.get("/books/{book_id}/audio", response_model=list[AudioFile])
+def list_audio(services: Deps, book_id: str) -> list[AudioFile]:
+    """The audio files stored for a book, with the chapter each maps to.
+
+    Exposed so the frontend can be a pure HTTP client: playback needs the bytes, and sharing a
+    volume between processes would tie the two together for no benefit.
+    """
+    if services.metadata.get_book(book_id) is None:
+        raise HTTPException(status_code=404, detail=f"unknown book {book_id!r}")
+
+    paths = sorted(
+        path
+        for path in services.upload_dir_for(book_id).glob("*")
+        if path.suffix.lower() in services.settings.audio_suffixes
+    )
+    chapters = detect_chapters(paths)
+    return [
+        AudioFile(filename=path.name, chapter_id=chapter, size_bytes=path.stat().st_size)
+        for path, chapter in zip(paths, chapters)
+    ]
+
+
+@router.get("/books/{book_id}/audio/{filename}")
+def stream_audio(services: Deps, book_id: str, filename: str) -> FileResponse:
+    """Serves one stored audio file.
+
+    `filename` is reduced to its basename before use: it arrives from a URL, and joining a
+    caller-supplied path to a directory is the classic traversal hole. The suffix allow-list is a
+    second gate — this endpoint must only ever serve audio the service itself stored.
+    """
+    safe = Path(filename).name
+    if Path(safe).suffix.lower() not in services.settings.audio_suffixes:
+        raise HTTPException(status_code=404, detail="not an audio file")
+
+    path = services.upload_dir_for(book_id) / safe
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail=f"no audio {safe!r} for book {book_id!r}")
+    # Derived, not hardcoded: a browser told an AIFF or FLAC file is audio/mpeg will refuse to
+    # play it, which would break the citation playback this endpoint exists for.
+    media_type = mimetypes.guess_type(safe)[0] or "application/octet-stream"
+    return FileResponse(path, media_type=media_type, filename=safe)

@@ -9,8 +9,9 @@ embedding, and generation all happen on your machine, so no audio or question ev
 one exception is model loading, which contacts Hugging Face to revalidate its cache; set
 `VOXSEARCH_OFFLINE_MODELS=true` once models are cached to load from disk only.
 
-**Work in progress.** The pipeline works end to end over HTTP: upload audio, poll the job,
-ask questions. There is no user interface and no containerisation yet. See [Status](#status).
+**Work in progress.** The pipeline works end to end: upload audio in the browser, watch it
+transcribe, ask questions, and play back the passages an answer cites. The Docker setup is written
+but has never been built — see [Status](#status).
 
 ## Two things that make it more than a RAG demo
 
@@ -38,9 +39,9 @@ architecture below reflects what survived that, not what seemed reasonable to bu
 | NER | spaCy | planned |
 | Metadata | SQLite | in use |
 | API | FastAPI + Uvicorn | in use |
-| Frontend | Streamlit | planned |
-| Experiment tracking | MLflow | planned |
-| Packaging | Docker Compose | planned |
+| Frontend | Streamlit | in use |
+| Experiment tracking | MLflow | in use |
+| Packaging | Docker Compose | **written but unbuilt** |
 
 ## Architecture
 
@@ -145,11 +146,16 @@ evaluation/
   runner.py                       one configuration -> one result
   sweep.py                        parameter grid, ablations, CLI
   datasets/                       labelled question sets
+  tracking.py                     optional MLflow logging
+frontend/
 data/fixtures/                    synthetic transcript for tests
-tests/                            269 tests, no language model required
+  api.py                          HTTP client with user-facing error messages
+  app.py                          Streamlit interface
+  format.py                       pure presentation helpers
+tests/                            284 tests, no language model required
 ```
 
-Planned and not yet present: `frontend/`, MLflow tracking, and Docker packaging.
+Not yet present: entity extraction, embedding quality gates, and cross-model transcription retry.
 
 ## Getting started
 
@@ -233,6 +239,59 @@ actually cites — a refusal returns none rather than pointing at audio it did n
 
 Background jobs run inside the API process, so a restart interrupts any ingestion in flight. Such
 jobs are marked failed at startup rather than left reporting progress forever; resubmit the upload.
+
+## Running the interface
+
+```bash
+.venv/bin/python -m uvicorn app.main:app --port 8001          # terminal 1
+.venv/bin/python -m streamlit run frontend/app.py             # terminal 2
+```
+
+Then open `http://localhost:8501`.
+
+The sidebar holds the listening-progress control, because it applies to every question — set it to a
+chapter or a timestamp and answers never reveal anything past that point. Each answer shows the
+passages it cites with an audio player seeked to the right moment, and an expandable panel with the
+verification result, how many passages were searched, and how many retries it took.
+
+Citations are book-absolute while each uploaded file starts at zero, so playback offsets are
+converted back to file-relative before seeking.
+
+## Tracking experiments
+
+```bash
+python -m evaluation.sweep --chunk-sizes 64,128,192 --track
+mlflow ui --port 5001
+```
+
+Each configuration becomes a run with its parameters, 22 metrics, and the per-question report as an
+artifact. The random baseline and lift are logged as metrics rather than left in a terminal, because
+a score without its chance level is uninterpretable once the context is gone.
+
+Tracking is optional — if MLflow is missing or its server is unreachable, the evaluation still runs
+and warns.
+
+## Containers
+
+```bash
+docker compose up -d
+docker compose exec ollama ollama pull llama3
+```
+
+Brings up the API (8001), the interface (8501), Ollama (11434), and MLflow (5001). Models are cached
+in a named volume so rebuilding after a code change does not re-download them, and torch is
+installed from the CPU-only index, which keeps roughly 2 GB of unusable CUDA libraries out of the
+image.
+
+**These files have not been built.** No Docker daemon was available on the machine where they were
+written, so treat them as a reviewed draft rather than a tested artifact. What was checked
+statically: the API package imports nothing excluded by `.dockerignore`, the frontend imports nothing
+from the backend, the torch pins agree, and every `VOXSEARCH_*` variable in the compose file maps to
+a real setting.
+
+Compose is also the wrong way to develop on macOS: Docker there runs a Linux VM with no Metal access,
+so Whisper and Ollama fall back to plain CPU. Use a local virtualenv for development and containers
+to hand someone a working system.
 
 ## Notable design decisions
 
@@ -346,7 +405,9 @@ Under active development.
 | Chapter detection and book-absolute timestamps | Implemented, filename-based |
 | Cross-model transcription retry | Deferred — the gate has not yet fired on real input |
 | Embedding quality gates and NER | Planned |
-| Frontend, containers, experiment tracking | Planned |
+| Streamlit interface with citation playback | Implemented |
+| MLflow experiment tracking | Implemented, optional |
+| Docker and Compose | Written, **never built** — no Docker daemon available here |
 | Authentication | Not implemented — `user_email` is caller-asserted |
 
 Suitable for local use only: there is no authentication, and transcription shares a process with
@@ -363,7 +424,7 @@ them.
 .venv/bin/python -m pytest tests/ -q
 ```
 
-269 tests, about eight seconds, **no language model required**. Tests run against
+284 tests, about eleven seconds, **no language model required**. Tests run against
 `data/fixtures/kessel_point.json`, a synthetic three-chapter transcript with known timestamps, so
 chunk boundaries, chapter isolation, and timestamp mapping can be asserted exactly without audio.
 

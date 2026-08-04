@@ -150,6 +150,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--overlap-ratios", default="0.20")
     parser.add_argument("--failures", action="store_true", help="show per-question failures")
     parser.add_argument(
+        "--track",
+        nargs="?",
+        const="",
+        metavar="TRACKING_URI",
+        help="log each run to MLflow; pass a URI or omit for the local ./mlruns directory",
+    )
+    parser.add_argument(
         "--ablate-rerank",
         action="store_true",
         help="run each config with and without LLM re-ranking and report the delta",
@@ -212,6 +219,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(format_failures(results[0]))
         print()
         print(format_misclassifications(results[0]))
+
+    if args.track is not None:
+        from evaluation.tracking import EXPERIMENT, log_results
+
+        logged = log_results(results, args.track or None)
+        if logged:
+            print(f"\nlogged {logged} run(s) to MLflow experiment {EXPERIMENT!r}")
     return 0
 
 

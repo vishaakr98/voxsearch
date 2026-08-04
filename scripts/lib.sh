@@ -48,6 +48,16 @@ probe_of() {
   esac
 }
 
+# Seconds to allow one probe. The API gets far more than the rest because /health reports on
+# Ollama, which means a synchronous call out to it, and because transcription saturates the CPU
+# for hours at a time. Answering slowly under load is not the same as being dead, and treating
+# it as such is how a healthy API with an ingestion in flight gets replaced.
+probe_timeout_of() {
+  case "$1" in
+    api) echo 20 ;; *) echo 3 ;;
+  esac
+}
+
 command_of() {
   case "$1" in
     api)      echo "$PY -m uvicorn app.main:app --port 8001" ;;
@@ -137,7 +147,10 @@ pids_for() {
 
 running() { [ -n "$(pids_for "$1")" ]; }
 
-serving() { curl -fsS -m 3 -o /dev/null "http://localhost:$(port_of "$1")$(probe_of "$1")" 2>/dev/null; }
+serving() {
+  curl -fsS -m "$(probe_timeout_of "$1")" -o /dev/null \
+    "http://localhost:$(port_of "$1")$(probe_of "$1")" 2>/dev/null
+}
 
 # Waits for the service we just spawned to serve. The PID matters: a healthy port alone can
 # mean an orphan from a previous run answered, which would report success for a process that
@@ -209,6 +222,14 @@ stop_service() {
     warn "  $svc: still up after ${STOP_TIMEOUT}s, sending SIGKILL"
     signal_service KILL $pids
     sleep 1
+    # SIGKILL is not refusable, but it is not instant either: a process wedged in uninterruptible
+    # I/O stays until it returns. Reporting success here would have the caller start a replacement
+    # that cannot bind the port, so the failure is passed up instead.
+    pids="$(pids_for "$svc")"
+    if [ -n "$pids" ]; then
+      warn "  $svc: survived SIGKILL$(printf ' %s' $pids); leaving it alone"
+      return 1
+    fi
   fi
   return 0
 }
@@ -253,6 +274,20 @@ start_service() {
 
 ollama_brew_managed() { brew services list 2>/dev/null | grep -q '^ollama '; }
 
+# The one signal path that cannot use the cwd rule, since Ollama does not run from this project.
+# The command name stands in for it: without a check of some kind, holding port 11434 would be
+# enough to be killed, and that port is not reserved to Ollama.
+ollama_pids() {
+  local pid found=""
+  for pid in $(listeners 11434); do
+    case "$(ps -o comm= -p "$pid" 2>/dev/null)" in
+      *ollama*) found="$found $pid" ;;
+      *) warn "  ollama: pid $pid holds 11434 but is not ollama; leaving it alone" ;;
+    esac
+  done
+  printf '%s\n' $found
+}
+
 ollama_wait() {
   [ "$wait_ready" -eq 1 ] || return 0
   local deadline=$(( $(date +%s) + 60 ))
@@ -287,7 +322,7 @@ ollama_start() {
 
 ollama_restart() {
   local pids
-  pids="$(listeners 11434)"
+  pids="$(ollama_pids)"
   if ollama_brew_managed; then
     say "  ollama: brew services restart"
     brew services restart ollama >/dev/null
@@ -305,7 +340,7 @@ ollama_restart() {
 
 ollama_stop() {
   local pids
-  pids="$(listeners 11434)"
+  pids="$(ollama_pids)"
   if brew services list 2>/dev/null | grep -q '^ollama .*started'; then
     say "  ollama: brew services stop"
     brew services stop ollama >/dev/null

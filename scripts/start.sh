@@ -29,6 +29,7 @@ Options:
   --docker         Bring up the Docker Compose stack instead of local processes
   --status         Report what is running, then exit
   --skip-checks    Skip the preflight checks
+  --force          Replace an unresponsive API even with ingestion in flight
   --no-wait        Return as soon as the processes are spawned
   -h, --help       This message
 
@@ -81,6 +82,7 @@ while [ $# -gt 0 ]; do
     --docker)      use_docker=1 ;;
     --status)      print_status; exit 0 ;;
     --skip-checks) skip_checks=1 ;;
+    --force)       force=1 ;;
     --no-wait)     wait_ready=0 ;;
     -h|--help)     usage; exit 0 ;;
     -*)            usage >&2; die "unknown option: $1" ;;
@@ -96,9 +98,11 @@ targets="$(printf '%s\n' $targets | sort -u | tr '\n' ' ')"
 if [ "$use_docker" -eq 1 ]; then
   docker info >/dev/null 2>&1 || die "the Docker daemon is not reachable; start Docker Desktop first"
   say "compose: starting${targets:+ $targets}"
-  docker compose up -d $targets
+  # `ps` is the last command but not the one that can fail, so its status must not become the
+  # script's: a build failure or a port clash would otherwise exit 0.
+  docker compose up -d $targets || die "compose up failed"
   docker compose ps
-  exit $?
+  exit 0
 fi
 
 if [ -z "$(printf '%s' "$targets" | tr -d ' ')" ]; then
@@ -124,8 +128,15 @@ for svc in $targets; do
     continue
   fi
   if running "$svc"; then
+    # "Not answering" is inferred from a probe, and a probe can time out on a process that is
+    # working hard rather than one that is wedged. Replacing it would fail whatever it is doing,
+    # so an in-flight ingestion is confirmed first even though this is the start path.
+    guard_ingestion "$svc" "replacing"
     say "  $svc: up but not answering, replacing it"
-    stop_service "$svc"
+    if ! stop_service "$svc"; then
+      failed="$failed $svc"
+      continue
+    fi
   fi
   start_service "$svc" || failed="$failed $svc"
 done

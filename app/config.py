@@ -59,6 +59,18 @@ class Settings(BaseSettings):
 
     data_dir: Path = PROJECT_ROOT / "data"
     faiss_store_dir: Path = PROJECT_ROOT / "faiss_store"
+    database_path: Path = PROJECT_ROOT / "data" / "voxsearch.db"
+
+    upload_max_mb: int = 500
+    allowed_audio_suffixes: str = ".mp3,.m4a,.m4b,.wav,.aiff,.aif,.flac,.ogg,.opus,.mp4"
+
+    @property
+    def upload_dir(self) -> Path:
+        return self.data_dir / "uploads"
+
+    @property
+    def audio_suffixes(self) -> set[str]:
+        return {s.strip().lower() for s in self.allowed_audio_suffixes.split(",") if s.strip()}
 
     @property
     def chunk_overlap_tokens(self) -> int:

@@ -1,0 +1,58 @@
+from __future__ import annotations
+
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+
+from app.api.deps import Services
+from app.api.routes import router
+from app.config import Settings
+
+logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+logger = logging.getLogger(__name__)
+
+DESCRIPTION = """Ask questions about audio recordings and get answers cited to chapter and
+timestamp. Answers can be restricted to the portion a listener has already heard."""
+
+
+def create_app(settings: Settings | None = None, services: Services | None = None) -> FastAPI:
+    """App factory.
+
+    `settings` lets tests point at a temporary database and index directory; `services` lets them
+    inject an already-built container with a stand-in LLM, so the suite needs no running model.
+    """
+    prebuilt = services
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        services = prebuilt or Services.create(settings)
+        app.state.services = services
+
+        # Background ingestion runs in this process, so a restart kills any job mid-flight and
+        # leaves its row claiming to be running. Nothing is executing them now, so they failed.
+        orphaned = services.jobs.fail_orphaned()
+        if orphaned:
+            logger.warning("marked %d interrupted job(s) as failed", orphaned)
+
+        logger.info(
+            "ready: embeddings=%s llm=%s(%s) books=%d",
+            services.embedder.model_name,
+            services.settings.llm_model,
+            "available" if services.llm.available() else "unavailable",
+            len(services.metadata.list_books()),
+        )
+        yield
+        app.state.services = None
+
+    app = FastAPI(
+        title="VoxSearch",
+        description=DESCRIPTION,
+        version="0.6.0",
+        lifespan=lifespan,
+    )
+    app.include_router(router)
+    return app
+
+
+app = create_app()

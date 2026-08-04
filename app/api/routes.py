@@ -1,0 +1,345 @@
+from __future__ import annotations
+
+import logging
+import shutil
+import time
+from pathlib import Path
+from typing import Annotated
+
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
+
+from app.api.deps import Services, get_services, make_book_id
+from app.api.models import (
+    AskRequest,
+    AskResponse,
+    BookDetail,
+    BookSummary,
+    ChapterSummary,
+    HealthResponse,
+    IndexStats,
+    JobResponse,
+    RetrievedChunk,
+    UploadResponse,
+)
+from app.graphs.states import new_query_state
+from app.nodes.generation.self_check import citations
+from app.services.ingestion import IngestionError, ingest_book
+from app.services.job_service import JobRecord
+
+logger = logging.getLogger(__name__)
+router = APIRouter()
+
+Deps = Annotated[Services, Depends(get_services)]
+
+
+def job_response(job: JobRecord) -> JobResponse:
+    return JobResponse(
+        job_id=job.job_id,
+        book_id=job.book_id,
+        title=job.title,
+        user_email=job.user_email,
+        status=job.status,
+        stage=job.stage,
+        progress=job.progress,
+        detail=job.detail,
+        error=job.error,
+        created_at=job.created_at,
+        updated_at=job.updated_at,
+    )
+
+
+@router.get("/health", response_model=HealthResponse)
+def health(services: Deps) -> HealthResponse:
+    """Reports whether the optional LLM is reachable rather than only that the process is up.
+
+    A caller needs to know it will get excerpts instead of a generated answer, and that is not
+    visible from a 200 alone.
+    """
+    return HealthResponse(
+        status="ok",
+        embedding_model=services.embedder.model_name,
+        llm_model=services.settings.llm_model,
+        llm_available=services.llm.available(),
+        transcription_model=services.settings.whisper_model,
+        books=len(services.metadata.list_books()),
+    )
+
+
+@router.post("/upload-audio", response_model=UploadResponse, status_code=202)
+def upload_audio(
+    services: Deps,
+    background: BackgroundTasks,
+    files: list[UploadFile] = File(...),
+    title: str = Form(...),
+    author: str = Form(""),
+    user_email: str = Form(""),
+) -> UploadResponse:
+    """Accepts audio, then transcribes and indexes it in the background.
+
+    Returns 202 rather than 200: transcription runs at roughly 18x realtime, so an hour of audio
+    takes minutes. Holding the request open would time out and tell the caller nothing about
+    progress.
+    """
+    if not files:
+        raise HTTPException(status_code=400, detail="no files supplied")
+
+    book_id = make_book_id(title)
+    destination = services.upload_dir_for(book_id)
+    destination.mkdir(parents=True, exist_ok=True)
+
+    limit = services.settings.upload_max_mb * 1024 * 1024
+    allowed = services.settings.audio_suffixes
+    saved: list[Path] = []
+
+    try:
+        for upload in files:
+            name = Path(upload.filename or "audio").name
+            if Path(name).suffix.lower() not in allowed:
+                raise HTTPException(
+                    status_code=415,
+                    detail=f"{name}: unsupported format, expected one of {sorted(allowed)}",
+                )
+            target = destination / name
+            with target.open("wb") as handle:
+                shutil.copyfileobj(upload.file, handle, length=1024 * 1024)
+            if target.stat().st_size == 0:
+                raise HTTPException(status_code=400, detail=f"{name} is empty")
+            if target.stat().st_size > limit:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"{name} exceeds {services.settings.upload_max_mb} MB",
+                )
+            saved.append(target)
+    except HTTPException:
+        # Leaving a partial upload on disk would let a retry pick up files from the failed
+        # attempt and silently ingest a mixture of the two.
+        shutil.rmtree(destination, ignore_errors=True)
+        raise
+
+    job = services.jobs.create(book_id=book_id, title=title, user_email=user_email)
+    background.add_task(
+        run_ingestion, services, job.job_id, book_id, title, author, user_email, saved
+    )
+    return UploadResponse(
+        job_id=job.job_id,
+        book_id=book_id,
+        files=[path.name for path in saved],
+        message="accepted; poll /jobs/{job_id} for progress",
+    )
+
+
+@router.post("/process-audio/{book_id}", response_model=UploadResponse, status_code=202)
+def process_audio(services: Deps, background: BackgroundTasks, book_id: str) -> UploadResponse:
+    """Re-runs ingestion over audio already uploaded for a book.
+
+    Useful after changing chunk size or the embedding model, which requires re-chunking and
+    re-embedding but not re-uploading. The specification pairs this with /upload-audio as a
+    separate trigger step; making it a re-processing entry point is more useful than requiring
+    two calls to ingest once.
+    """
+    book = services.metadata.get_book(book_id)
+    directory = services.upload_dir_for(book_id)
+    audio = sorted(
+        path
+        for path in directory.glob("*")
+        if path.suffix.lower() in services.settings.audio_suffixes
+    )
+    if not audio:
+        raise HTTPException(status_code=404, detail=f"no stored audio for book {book_id!r}")
+
+    title = book.title if book else book_id
+    author = book.author if book else ""
+    user_email = book.user_email if book else ""
+
+    job = services.jobs.create(book_id=book_id, title=title, user_email=user_email)
+    background.add_task(
+        run_ingestion, services, job.job_id, book_id, title, author, user_email, audio
+    )
+    return UploadResponse(
+        job_id=job.job_id,
+        book_id=book_id,
+        files=[path.name for path in audio],
+        message="reprocessing; poll /jobs/{job_id} for progress",
+    )
+
+
+def run_ingestion(
+    services: Services,
+    job_id: str,
+    book_id: str,
+    title: str,
+    author: str,
+    user_email: str,
+    audio: list[Path],
+) -> None:
+    """Background worker. Never raises: an unhandled error would leave the job 'running' forever."""
+    try:
+        result = ingest_book(
+            audio_paths=audio,
+            book_id=book_id,
+            title=title,
+            embedder=services.embedder,
+            transcriber=services.transcriber,
+            metadata=services.metadata,
+            index_dir=services.settings.faiss_store_dir,
+            author=author,
+            user_email=user_email,
+            on_stage=lambda stage, detail: services.jobs.advance(job_id, stage, detail),
+        )
+        services.invalidate(book_id)
+        detail = f"{result.chunk_count} chunks across {result.chapter_count} chapter(s)"
+        if result.warnings:
+            detail += f"; {len(result.warnings)} quality warning(s): {result.warnings[0]}"
+        services.jobs.complete(job_id, detail)
+    except IngestionError as error:
+        services.jobs.fail(job_id, str(error))
+    except Exception as error:  # noqa: BLE001 - a job must always reach a terminal state
+        logger.exception("ingestion failed for %s", book_id)
+        services.jobs.fail(job_id, f"{type(error).__name__}: {error}")
+
+
+@router.get("/jobs/{job_id}", response_model=JobResponse)
+def get_job(services: Deps, job_id: str) -> JobResponse:
+    job = services.jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"unknown job {job_id!r}")
+    return job_response(job)
+
+
+@router.get("/jobs/user/{email}", response_model=list[JobResponse])
+def list_jobs(services: Deps, email: str) -> list[JobResponse]:
+    return [job_response(job) for job in services.jobs.list_for_user(email)]
+
+
+@router.get("/books", response_model=list[BookSummary])
+def list_books(services: Deps, user_email: str | None = None) -> list[BookSummary]:
+    return [
+        BookSummary(
+            book_id=book.book_id,
+            title=book.title,
+            author=book.author,
+            chapter_count=book.chapter_count,
+            chunk_count=book.chunk_count,
+            duration_seconds=book.duration_seconds,
+            created_at=book.created_at,
+        )
+        for book in services.metadata.list_books(user_email)
+    ]
+
+
+@router.get("/books/{book_id}", response_model=BookDetail)
+def get_book(services: Deps, book_id: str) -> BookDetail:
+    book = services.metadata.get_book(book_id)
+    if book is None:
+        raise HTTPException(status_code=404, detail=f"unknown book {book_id!r}")
+    return BookDetail(
+        book_id=book.book_id,
+        title=book.title,
+        author=book.author,
+        chapter_count=book.chapter_count,
+        chunk_count=book.chunk_count,
+        duration_seconds=book.duration_seconds,
+        created_at=book.created_at,
+        embedding_model=book.embedding_model,
+        transcription_model=book.transcription_model,
+        chapters=[ChapterSummary(**row) for row in services.metadata.get_chapters(book_id)],
+    )
+
+
+@router.delete("/books/{book_id}", status_code=204)
+def delete_book(services: Deps, book_id: str) -> None:
+    if not services.metadata.delete_book(book_id):
+        raise HTTPException(status_code=404, detail=f"unknown book {book_id!r}")
+    services.invalidate(book_id)
+    shutil.rmtree(services.settings.faiss_store_dir / book_id, ignore_errors=True)
+
+
+def cited_references(answer: str, references: list[dict]) -> list[dict]:
+    """Narrows playback references to the ones the answer actually cites.
+
+    State carries every chunk the model was shown, which is the right thing for grounding checks
+    but wrong for a UI: a refusal would arrive with a playback link, and a one-citation answer
+    with three. If the answer cites nothing, nothing is offered.
+    """
+    cited = {(chapter, seconds // 60) for chapter, seconds in citations(answer)}
+    if not cited:
+        return []
+    return [
+        reference
+        for reference in references
+        if (reference["chapter_id"], int(reference["start_time"]) // 60) in cited
+    ]
+
+
+@router.post("/qa/ask", response_model=AskResponse)
+def ask(services: Deps, request: AskRequest) -> AskResponse:
+    """Runs the query graph.
+
+    A synchronous endpoint on purpose: the pipeline is CPU-bound and makes blocking model calls,
+    so declaring it `async def` would block the event loop for the whole request and stall every
+    other caller. Starlette runs sync endpoints in a threadpool instead.
+    """
+    if services.metadata.get_book(request.book_id) is None:
+        raise HTTPException(status_code=404, detail=f"unknown book {request.book_id!r}")
+
+    state = new_query_state(
+        query=request.query,
+        book_id=request.book_id,
+        until_chapter=request.until_chapter,
+        until_time_seconds=request.until_time_seconds,
+        session_id=request.session_id,
+        user_email=request.user_email,
+    )
+
+    started = time.perf_counter()
+    try:
+        final = services.graph.invoke(state)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"no index for book {request.book_id!r}")
+    elapsed = time.perf_counter() - started
+
+    return AskResponse(
+        answer=final.get("answer", ""),
+        query_type=final.get("query_type", ""),
+        query_scope=final.get("query_scope", ""),
+        top_k=final.get("top_k", 0),
+        audio_references=cited_references(
+            final.get("answer", ""), final.get("audio_references", []) or []
+        ),
+        retrieved=[
+            RetrievedChunk(
+                chapter_id=chunk["chapter_id"],
+                start_time=chunk["start_time"],
+                end_time=chunk["end_time"],
+                score=chunk["score"],
+                text=chunk["text"],
+            )
+            for chunk in final.get("context_chunks") or final.get("retrieved_chunks") or []
+        ],
+        chunks_visible=final.get("permitted_cutoff", 0),
+        chunks_total=final.get("total_chunks", 0),
+        requery_count=final.get("requery_count", 0),
+        retry_count=final.get("retry_count", 0),
+        self_check=final.get("self_check_results", {}),
+        warnings=final.get("errors", []),
+        elapsed_seconds=round(elapsed, 2),
+    )
+
+
+@router.get("/vector-db/stats", response_model=list[IndexStats])
+def index_stats(services: Deps) -> list[IndexStats]:
+    stats = []
+    for book in services.metadata.list_books():
+        try:
+            stats.append(IndexStats(book_id=book.book_id, **services.index_for(book.book_id).stats()))
+        except (KeyError, IngestionError):
+            continue
+    return stats
+
+
+@router.get("/vector-db/stats/{book_id}", response_model=IndexStats)
+def index_stats_for(services: Deps, book_id: str) -> IndexStats:
+    try:
+        return IndexStats(book_id=book_id, **services.index_for(book_id).stats())
+    except (KeyError, IngestionError):
+        raise HTTPException(status_code=404, detail=f"no index for book {book_id!r}")

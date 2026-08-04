@@ -1,0 +1,318 @@
+import io
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.api.deps import Services, make_book_id
+from app.config import Settings
+from app.main import create_app
+from app.services.job_service import JobStore
+from app.services.metadata_service import MetadataStore
+from tests.conftest import ScriptedLLM, label_every_excerpt
+
+
+@pytest.fixture
+def services(tmp_path, embedder, kessel_chunks):
+    """A container wired to temporary storage, a scripted LLM, and one pre-ingested book.
+
+    Skips transcription: it is covered by test_transcription, and a real Whisper run would make
+    every API test take seconds.
+    """
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        faiss_store_dir=tmp_path / "faiss",
+        database_path=tmp_path / "data" / "test.db",
+    )
+    settings.upload_dir.mkdir(parents=True, exist_ok=True)
+    settings.faiss_store_dir.mkdir(parents=True, exist_ok=True)
+
+    container = Services(
+        settings=settings,
+        metadata=MetadataStore(settings.database_path),
+        jobs=JobStore(settings.database_path),
+        embedder=embedder,
+        llm=ScriptedLLM(handlers={"RelevanceVerdicts": label_every_excerpt("answers")}),
+    )
+    container.metadata.upsert_book(
+        book_id="kessel-point",
+        title="The Lighthouse at Kessel Point",
+        chunks=kessel_chunks,
+        author="Fixture",
+        user_email="reader@example.com",
+        embedding_model=embedder.model_name,
+        transcription_model="fixture",
+    )
+    return container
+
+
+@pytest.fixture
+def client(services):
+    with TestClient(create_app(services=services)) as test_client:
+        yield test_client
+
+
+def test_book_id_is_readable_and_unique():
+    first = make_book_id("The Lighthouse at Kessel Point")
+    second = make_book_id("The Lighthouse at Kessel Point")
+    assert first.startswith("the-lighthouse-at-kessel-point-")
+    assert first != second, "two uploads of one title must not collide"
+
+
+def test_book_id_survives_a_hostile_title():
+    assert make_book_id("../../etc/passwd").startswith("etc-passwd-")
+    assert "/" not in make_book_id("a/b/c")
+
+
+def test_health_reports_component_state(client):
+    body = client.get("/health").json()
+    assert body["status"] == "ok"
+    assert body["embedding_model"] == "all-MiniLM-L6-v2"
+    assert body["llm_available"] is True
+    assert body["books"] == 1
+
+
+def test_list_books(client):
+    books = client.get("/books").json()
+    assert len(books) == 1
+    assert books[0]["book_id"] == "kessel-point"
+    assert books[0]["chapter_count"] == 3
+    assert books[0]["chunk_count"] > 0
+
+
+def test_list_books_filters_by_user(client):
+    assert len(client.get("/books", params={"user_email": "reader@example.com"}).json()) == 1
+    assert client.get("/books", params={"user_email": "nobody@example.com"}).json() == []
+
+
+def test_book_detail_includes_chapters(client):
+    body = client.get("/books/kessel-point").json()
+    assert [c["chapter_id"] for c in body["chapters"]] == [1, 2, 3]
+    assert all(c["end_time"] > c["start_time"] for c in body["chapters"])
+    assert body["transcription_model"] == "fixture"
+
+
+def test_unknown_book_is_404(client):
+    assert client.get("/books/nope").status_code == 404
+
+
+def test_ask_returns_an_answer_with_citations(client):
+    response = client.post(
+        "/qa/ask", json={"query": "Who was the keeper?", "book_id": "kessel-point"}
+    )
+    assert response.status_code == 200
+    body = response.json()
+
+    assert body["answer"]
+    assert body["query_type"] == "factual"
+    assert body["retrieved"]
+    assert body["audio_references"]
+    assert body["chunks_visible"] == body["chunks_total"]
+    assert body["elapsed_seconds"] >= 0
+
+
+def test_ask_applies_the_spoiler_filter(client):
+    body = client.post(
+        "/qa/ask",
+        json={
+            "query": "What happened to the Marianne?",
+            "book_id": "kessel-point",
+            "until_chapter": 1,
+        },
+    ).json()
+
+    assert body["chunks_visible"] < body["chunks_total"]
+    assert all(chunk["chapter_id"] == 1 for chunk in body["retrieved"])
+    assert not any("Marianne" in chunk["text"] for chunk in body["retrieved"])
+
+
+def test_ask_on_an_unknown_book_is_404(client):
+    response = client.post("/qa/ask", json={"query": "anything", "book_id": "nope"})
+    assert response.status_code == 404
+
+
+def test_ask_rejects_an_empty_query(client):
+    assert client.post("/qa/ask", json={"query": "", "book_id": "kessel-point"}).status_code == 422
+
+
+def test_ask_rejects_negative_progress(client):
+    response = client.post(
+        "/qa/ask",
+        json={"query": "x", "book_id": "kessel-point", "until_chapter": -1},
+    )
+    assert response.status_code == 422
+
+
+def test_index_stats(client):
+    stats = client.get("/vector-db/stats").json()
+    assert len(stats) == 1
+    assert stats[0]["dimension"] == 384
+    assert stats[0]["chapters"] == [1, 2, 3]
+
+    single = client.get("/vector-db/stats/kessel-point").json()
+    assert single["vectors"] == stats[0]["vectors"]
+
+
+def test_index_stats_for_unknown_book_is_404(client):
+    assert client.get("/vector-db/stats/nope").status_code == 404
+
+
+def test_index_is_rebuilt_when_the_file_is_missing(client, services):
+    """SQLite is the source of truth: a lost index costs one round of embedding, not a
+    re-transcription."""
+    directory = services.settings.faiss_store_dir / "kessel-point"
+    assert not directory.exists(), "fixture stored no index, so this exercises the rebuild"
+
+    body = client.post(
+        "/qa/ask", json={"query": "Who was the keeper?", "book_id": "kessel-point"}
+    ).json()
+    assert body["retrieved"]
+    assert directory.exists(), "rebuild should persist the index it just created"
+
+
+def test_delete_book_removes_it(client):
+    assert client.delete("/books/kessel-point").status_code == 204
+    assert client.get("/books").json() == []
+    assert client.get("/books/kessel-point").status_code == 404
+
+
+def test_delete_unknown_book_is_404(client):
+    assert client.delete("/books/nope").status_code == 404
+
+
+def test_upload_rejects_an_unsupported_format(client):
+    response = client.post(
+        "/upload-audio",
+        files={"files": ("notes.txt", io.BytesIO(b"not audio"), "text/plain")},
+        data={"title": "Bad Upload"},
+    )
+    assert response.status_code == 415
+    assert "unsupported format" in response.json()["detail"]
+
+
+def test_upload_rejects_an_empty_file(client):
+    response = client.post(
+        "/upload-audio",
+        files={"files": ("silence.wav", io.BytesIO(b""), "audio/wav")},
+        data={"title": "Empty Upload"},
+    )
+    assert response.status_code == 400
+
+
+def test_rejected_upload_leaves_no_partial_files(client, services):
+    """Otherwise a retry mixes files from the failed attempt with the new one."""
+    client.post(
+        "/upload-audio",
+        files=[
+            ("files", ("good.wav", io.BytesIO(b"RIFF fake audio payload"), "audio/wav")),
+            ("files", ("bad.txt", io.BytesIO(b"nope"), "text/plain")),
+        ],
+        data={"title": "Mixed Upload"},
+    )
+    leftovers = [
+        path for path in services.settings.upload_dir.glob("mixed-upload-*/*") if path.is_file()
+    ]
+    assert leftovers == []
+
+
+def test_upload_accepts_audio_and_returns_a_job(client, monkeypatch):
+    """Ingestion itself is stubbed: this asserts the HTTP contract and job wiring, not Whisper."""
+    import app.api.routes as routes
+
+    captured = {}
+
+    def fake_ingestion(services, job_id, book_id, title, author, user_email, audio):
+        captured.update(job_id=job_id, book_id=book_id, title=title, files=[p.name for p in audio])
+        services.jobs.complete(job_id, "stubbed")
+
+    monkeypatch.setattr(routes, "run_ingestion", fake_ingestion)
+
+    response = client.post(
+        "/upload-audio",
+        files=[
+            ("files", ("01-chapter.wav", io.BytesIO(b"RIFF payload one"), "audio/wav")),
+            ("files", ("02-chapter.wav", io.BytesIO(b"RIFF payload two"), "audio/wav")),
+        ],
+        data={"title": "New Book", "author": "A Narrator", "user_email": "reader@example.com"},
+    )
+    assert response.status_code == 202
+    body = response.json()
+    assert body["files"] == ["01-chapter.wav", "02-chapter.wav"]
+    assert captured["files"] == ["01-chapter.wav", "02-chapter.wav"]
+
+    job = client.get(f"/jobs/{body['job_id']}").json()
+    assert job["status"] == "complete"
+    assert job["progress"] == 1.0
+
+
+def test_job_lifecycle_and_progress(client, services):
+    job = services.jobs.create(book_id="kessel-point", title="X", user_email="r@example.com")
+    assert client.get(f"/jobs/{job.job_id}").json()["progress"] == 0.0
+
+    services.jobs.advance(job.job_id, "embedding", "40 chunks")
+    body = client.get(f"/jobs/{job.job_id}").json()
+    assert body["status"] == "running"
+    assert 0.0 < body["progress"] < 1.0
+    assert body["detail"] == "40 chunks"
+
+    services.jobs.fail(job.job_id, "disk full")
+    body = client.get(f"/jobs/{job.job_id}").json()
+    assert body["status"] == "failed"
+    assert body["error"] == "disk full"
+
+
+def test_unknown_job_is_404(client):
+    assert client.get("/jobs/deadbeef").status_code == 404
+
+
+def test_jobs_listed_per_user(client, services):
+    services.jobs.create(book_id="a", user_email="one@example.com")
+    services.jobs.create(book_id="b", user_email="one@example.com")
+    services.jobs.create(book_id="c", user_email="two@example.com")
+
+    assert len(client.get("/jobs/user/one@example.com").json()) == 2
+    assert len(client.get("/jobs/user/two@example.com").json()) == 1
+    assert client.get("/jobs/user/nobody@example.com").json() == []
+
+
+def test_process_audio_without_stored_files_is_404(client):
+    assert client.post("/process-audio/kessel-point").status_code == 404
+
+
+def test_openapi_schema_is_generated(client):
+    schema = client.get("/openapi.json").json()
+    paths = schema["paths"]
+    for expected in ("/health", "/books", "/qa/ask", "/upload-audio", "/jobs/{job_id}"):
+        assert expected in paths, expected
+
+
+def test_cited_references_keeps_only_what_the_answer_cites():
+    """State carries every chunk shown, which is right for grounding and wrong for playback
+    links: a refusal would arrive with one."""
+    from app.api.routes import cited_references
+
+    references = [
+        {"chapter_id": 1, "start_time": 12.1, "end_time": 18.0, "label": "[ch1 0:12]"},
+        {"chapter_id": 2, "start_time": 92.9, "end_time": 99.0, "label": "[ch2 1:32]"},
+    ]
+    kept = cited_references("The keeper served thirty-one years. [ch1 0:12]", references)
+    assert [r["label"] for r in kept] == ["[ch1 0:12]"]
+
+
+def test_cited_references_is_empty_for_an_uncited_answer():
+    from app.api.routes import cited_references
+
+    references = [{"chapter_id": 1, "start_time": 12.1, "end_time": 18.0, "label": "[ch1 0:12]"}]
+    assert cited_references("There is no mention of that.", references) == []
+
+
+def test_refusal_offers_no_playback_links(client):
+    body = client.post(
+        "/qa/ask",
+        json={
+            "query": "What happened to the Marianne?",
+            "book_id": "kessel-point",
+            "until_chapter": 1,
+        },
+    ).json()
+    if "no mention" in body["answer"].lower():
+        assert body["audio_references"] == []

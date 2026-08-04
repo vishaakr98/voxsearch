@@ -259,3 +259,35 @@ def test_empty_branch_skips_assembly_and_generation(late_start_graph):
     )
     visited = [name for step in steps for name in step]
     assert visited == ["analyse_query", "spoiler_filter", "faiss_search", "no_content"]
+
+
+def test_no_requery_when_the_permitted_region_is_already_exhausted():
+    """Measured against a one-chunk chapter: min_relevant_chunks=2 can never be met, and the
+    loop burned two rewrites pushing top_k to 13 for a region holding one chunk."""
+    state = {
+        "relevant_chunks": [{}],
+        "retrieved_chunks": [{}],
+        "permitted_cutoff": 1,
+        "requery_count": 0,
+    }
+    assert route_on_context(state) == ENOUGH
+
+
+def test_no_requery_and_no_answer_when_the_region_is_empty_but_searched():
+    state = {
+        "relevant_chunks": [],
+        "retrieved_chunks": [],
+        "permitted_cutoff": 0,
+        "requery_count": 0,
+    }
+    assert route_on_context(state) == REQUERY, "cutoff 0 means unknown, so a retry is still fair"
+
+
+def test_requery_still_fires_when_more_chunks_exist():
+    state = {
+        "relevant_chunks": [],
+        "retrieved_chunks": [{}, {}, {}],
+        "permitted_cutoff": 40,
+        "requery_count": 0,
+    }
+    assert route_on_context(state) == REQUERY

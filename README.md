@@ -6,8 +6,8 @@ timestamp.
 
 Runs entirely locally — no cloud services, no API keys, no per-query cost.
 
-**Work in progress.** The pipeline works end to end from audio to answer, driven from Python.
-There is no HTTP interface or user interface yet. See [Status](#status).
+**Work in progress.** The pipeline works end to end over HTTP: upload audio, poll the job,
+ask questions. There is no user interface and no containerisation yet. See [Status](#status).
 
 ## Two things that make it more than a RAG demo
 
@@ -33,8 +33,8 @@ architecture below reflects what survived that, not what seemed reasonable to bu
 | Transcription | Faster-Whisper (CTranslate2, int8 on CPU) | in use |
 | Cross-model ASR validation | Whisper + Wav2Vec2 | deferred |
 | NER | spaCy | planned |
-| Metadata | SQLite | planned |
-| API | FastAPI | planned |
+| Metadata | SQLite | in use |
+| API | FastAPI + Uvicorn | in use |
 | Frontend | Streamlit | planned |
 | Experiment tracking | MLflow | planned |
 | Packaging | Docker Compose | planned |
@@ -128,6 +128,14 @@ app/
   services/
     faiss_service.py              index build, persistence, range-filtered search
     llm_service.py                Ollama client, schema-constrained output, NullLLM
+    metadata_service.py           SQLite books and chunks
+    job_service.py                background job status
+    ingestion.py                  audio -> indexed book
+  api/
+    models.py                     request and response schemas
+    routes.py                     endpoints
+    deps.py                       service container, index cache
+  main.py                         app factory and lifespan
 evaluation/
   metrics.py                      hit@k, recall@k, MRR, nDCG, random baseline
   dataset.py                      time-anchored ground truth and validation
@@ -135,11 +143,10 @@ evaluation/
   sweep.py                        parameter grid, ablations, CLI
   datasets/                       labelled question sets
 data/fixtures/                    synthetic transcript for tests
-tests/                            237 tests, no language model required
+tests/                            269 tests, no language model required
 ```
 
-Planned and not yet present: `app/api/`, `frontend/`, and the SQLite, MLflow, and job-tracking
-services.
+Planned and not yet present: `frontend/`, MLflow tracking, and Docker packaging.
 
 ## Getting started
 
@@ -181,6 +188,47 @@ VOXSEARCH_CHUNK_OVERLAP_RATIO=0.20
 VOXSEARCH_SILENCE_GAP_SECONDS=2.0
 VOXSEARCH_EMBEDDING_MODEL=all-MiniLM-L6-v2
 ```
+
+## Running the API
+
+```bash
+.venv/bin/python -m uvicorn app.main:app --port 8001
+```
+
+Interactive docs at `http://localhost:8001/docs`.
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/health` | Component status, including whether the language model is reachable |
+| POST | `/upload-audio` | Upload audio files; returns `202` with a `job_id` |
+| POST | `/process-audio/{book_id}` | Re-transcribe and re-index audio already uploaded |
+| GET | `/jobs/{job_id}` | Ingestion status, stage, and progress |
+| GET | `/jobs/user/{email}` | A user's jobs |
+| GET | `/books` | Library, optionally filtered by `user_email` |
+| GET | `/books/{book_id}` | Book detail with chapter list |
+| DELETE | `/books/{book_id}` | Remove a book, its chunks, and its index |
+| POST | `/qa/ask` | Ask a question |
+| GET | `/vector-db/stats` | Index statistics, all books or one |
+
+Ingestion is asynchronous because transcription takes minutes for long recordings — upload returns
+immediately and the job is polled:
+
+```bash
+curl -X POST http://localhost:8001/upload-audio \
+  -F "files=@01-chapter.mp3" -F "files=@02-chapter.mp3" \
+  -F "title=The Lighthouse at Kessel Point" -F "user_email=reader@example.com"
+
+curl http://localhost:8001/jobs/<job_id>
+
+curl -X POST http://localhost:8001/qa/ask -H 'Content-Type: application/json' \
+  -d '{"query": "How many years did the keeper serve?", "book_id": "<book_id>", "until_chapter": 2}'
+```
+
+Answers carry the passages they were drawn from and playback references for the passages the answer
+actually cites — a refusal returns none rather than pointing at audio it did not use.
+
+Background jobs run inside the API process, so a restart interrupts any ingestion in flight. Such
+jobs are marked failed at startup rather than left reporting progress forever; resubmit the upload.
 
 ## Notable design decisions
 
@@ -289,13 +337,16 @@ Under active development.
 | Self-check and answer-quality retry loop | Implemented |
 | LLM query classification | Implemented but **disabled by default** — matched the rule-based baseline exactly, at +3.2s |
 | Rule-based query classification | Implemented |
+| REST API, SQLite metadata, background job tracking | Implemented |
 | Audio transcription with quality gate | Implemented |
 | Chapter detection and book-absolute timestamps | Implemented, filename-based |
 | Cross-model transcription retry | Deferred — the gate has not yet fired on real input |
 | Embedding quality gates and NER | Planned |
-| API, frontend, containers, experiment tracking | Planned |
+| Frontend, containers, experiment tracking | Planned |
+| Authentication | Not implemented — `user_email` is caller-asserted |
 
-There is no HTTP interface or user interface — the pipeline is driven from Python.
+Suitable for local use only: there is no authentication, and transcription shares a process with
+query answering, so a long ingestion competes for CPU with answering questions.
 
 Measured on an Apple M3: a query takes 2–3 seconds when the answer passes self-check on the first
 attempt, and 18–33 seconds when it needs a retry. That exceeds the 15-second target the original
@@ -308,7 +359,7 @@ them.
 .venv/bin/python -m pytest tests/ -q
 ```
 
-237 tests, about seven seconds, **no language model required**. Tests run against
+269 tests, about eight seconds, **no language model required**. Tests run against
 `data/fixtures/kessel_point.json`, a synthetic three-chapter transcript with known timestamps, so
 chunk boundaries, chapter isolation, and timestamp mapping can be asserted exactly without audio.
 

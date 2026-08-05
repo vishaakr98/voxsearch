@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import logging
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 from time import perf_counter
 from typing import Callable, Sequence
 
+from app.config import get_settings
 from app.nodes.chunking.chapter_detect import BookPart, assemble_book, detect_chapters
 from app.nodes.chunking.chunk import Chunk, Chunker, Segment
 from app.nodes.embedding.embed import Embedder
@@ -59,38 +61,8 @@ def ingest_book(
     chapters = detect_chapters(paths)
     warnings: list[str] = []
 
-    # Reported per file, not once for the batch. Transcription dominates the runtime — 143 minutes
-    # of audio takes ~26 minutes — so a single "transcribing" update leaves the caller unable to
-    # distinguish progress from a hang for the entire job.
-    parts: list[BookPart] = []
-    total_audio = 0.0
-    started = perf_counter()
-    for position, (path, chapter_id) in enumerate(zip(paths, chapters), start=1):
-        report("transcribing", f"file {position} of {len(paths)}: {path.name}")
-        logger.info("transcribing %d/%d: %s", position, len(paths), path.name)
-
-        transcript = transcriber.transcribe(path)
-        quality = assess(transcript)
-        warnings.extend(_describe(path, quality))
-        parts.append(BookPart(path, transcript, chapter_id))
-
-        total_audio += transcript.duration
-        elapsed = perf_counter() - started
-        rate = total_audio / elapsed if elapsed else 0.0
-        remaining = _estimate_remaining(position, len(paths), elapsed)
-        logger.info(
-            "  done %d/%d — %.1f min audio at %.1fx realtime%s",
-            position,
-            len(paths),
-            transcript.duration / 60,
-            rate,
-            f", ~{remaining/60:.0f} min left" if remaining else "",
-        )
-        report(
-            "transcribing",
-            f"file {position} of {len(paths)} done"
-            + (f", ~{remaining/60:.0f} min left" if remaining else ""),
-        )
+    parts, transcription_warnings = _transcribe_all(paths, chapters, transcriber, report)
+    warnings.extend(transcription_warnings)
 
     report("validating", f"{len(warnings)} warning(s)")
     segments = assemble_book(parts)
@@ -148,6 +120,73 @@ def rebuild_index(book_id: str, embedder: Embedder, metadata: MetadataStore, ind
 
 def _chunk(segments: Sequence[Segment], embedder: Embedder) -> list[Chunk]:
     return Chunker(embedder.tokenizer).chunk(segments)
+
+
+def _transcribe_all(
+    paths: list[Path],
+    chapters: Sequence[int],
+    transcriber: WhisperTranscriber,
+    report: StageCallback,
+) -> tuple[list[BookPart], list[str]]:
+    """Transcribes the files concurrently, returning parts in book order.
+
+    One file cannot keep this machine busy. Measured on an M3 (4 performance + 4 efficiency
+    cores) over four chapters of real narration: four files at two CTranslate2 threads each ran
+    1.44x faster than one file using every core. The split matters more than the fact of
+    parallelism — two files at four threads each was *slower* than sequential.
+
+    Unlike batched decoding this costs nothing in quality. Each file is decoded independently with
+    identical settings, so the transcript is the same and only the order of completion changes.
+    Results are put back into book order before anything downstream sees them, because chapter ids
+    drive the spoiler filter and a reordered book leaks content.
+
+    Progress is reported per file rather than once for the batch: transcription dominates the
+    runtime, so a single "transcribing" update leaves the caller unable to tell work from a hang.
+    Under concurrency it counts completions rather than naming a position, since files no longer
+    finish in the order they started.
+    """
+    workers = max(1, min(get_settings().whisper_parallel_files, len(paths)))
+    results: dict[int, tuple[BookPart, list[str]]] = {}
+    total_audio = 0.0
+    started = perf_counter()
+
+    def transcribe_one(index: int) -> tuple[BookPart, list[str]]:
+        path, chapter_id = paths[index], chapters[index]
+        transcript = transcriber.transcribe(path)
+        return BookPart(path, transcript, chapter_id), _describe(path, assess(transcript))
+
+    report("transcribing", f"0 of {len(paths)} files done")
+    logger.info("transcribing %d file(s), %d at a time", len(paths), workers)
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        pending = {pool.submit(transcribe_one, index): index for index in range(len(paths))}
+        # Consumed in the submitting thread, so the counters and the reporting need no lock.
+        for done, future in enumerate(as_completed(pending), start=1):
+            index = pending[future]
+            part, problems = future.result()
+            results[index] = (part, problems)
+
+            total_audio += part.transcript.duration
+            elapsed = perf_counter() - started
+            rate = total_audio / elapsed if elapsed else 0.0
+            remaining = _estimate_remaining(done, len(paths), elapsed)
+            logger.info(
+                "  done %d/%d (%s) — %.1f min audio at %.1fx realtime%s",
+                done,
+                len(paths),
+                paths[index].name,
+                part.transcript.duration / 60,
+                rate,
+                f", ~{remaining/60:.0f} min left" if remaining else "",
+            )
+            report(
+                "transcribing",
+                f"{done} of {len(paths)} files done"
+                + (f", ~{remaining/60:.0f} min left" if remaining else ""),
+            )
+
+    ordered = [results[index] for index in range(len(paths))]
+    return [part for part, _ in ordered], [note for _, notes in ordered for note in notes]
 
 
 def _estimate_remaining(done: int, total: int, elapsed: float) -> float:

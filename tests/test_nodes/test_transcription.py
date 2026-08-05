@@ -332,10 +332,41 @@ def test_progress_is_reported_per_file(tmp_path, monkeypatch):
     )
 
     transcribing = [detail for stage, detail in seen if stage == "transcribing"]
-    assert any("file 1 of 3" in d for d in transcribing)
-    assert any("file 3 of 3" in d for d in transcribing)
+    # Completions rather than positions: files are transcribed concurrently, so they no longer
+    # finish in the order they started and "file 2 of 3" would name whichever happened to land.
+    assert any("1 of 3 files done" in d for d in transcribing)
+    assert any("3 of 3 files done" in d for d in transcribing)
     assert any("min left" in d for d in transcribing), "should estimate remaining time"
     assert [stage for stage, _ in seen][-3:] == ["chunking", "embedding", "indexing"]
+
+
+def test_concurrent_transcription_still_returns_the_book_in_order(tmp_path):
+    """Files finish out of order under concurrency, and chapter ids drive the spoiler filter — a
+    reordered book leaks content past the listener's progress with no error."""
+    import time
+
+    from app.services import ingestion
+
+    # The first file is slowest, so completion order is the reverse of book order.
+    delays = {"01-chapter.wav": 0.20, "02-chapter.wav": 0.10, "03-chapter.wav": 0.01}
+    files = []
+    for name in sorted(delays):
+        path = tmp_path / name
+        path.write_bytes(b"fake")
+        files.append(path)
+
+    class SlowTranscriber:
+        def transcribe(self, path):
+            time.sleep(delays[path.name])
+            return transcript(segment(f"text of {path.name}", 0.0, 60.0), duration=60.0)
+
+    parts, _ = ingestion._transcribe_all(
+        files, [1, 2, 3], SlowTranscriber(), lambda stage, detail: None
+    )
+
+    assert [p.chapter_id for p in parts] == [1, 2, 3]
+    assert [p.path.name for p in parts] == sorted(delays)
+    assert "01-chapter" in parts[0].transcript.text
 
 
 def test_remaining_estimate_extrapolates_from_completed_files():

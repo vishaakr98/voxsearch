@@ -47,7 +47,8 @@ class Services:
     jobs: JobStore
     embedder: Embedder
     llm: LLM
-    _transcriber: WhisperTranscriber | None = None
+    # No transcriber field: Whisper belongs to the job that needs it, not to the container. See
+    # transcriber_for.
     _indexes: dict[str, BookIndex] = field(default_factory=dict)
     _graph: object | None = None
 
@@ -64,12 +65,18 @@ class Services:
             llm=get_llm(),
         )
 
-    @property
-    def transcriber(self) -> WhisperTranscriber:
-        """Created lazily: a deployment that only answers questions never pays for Whisper."""
-        if self._transcriber is None:
-            self._transcriber = WhisperTranscriber()
-        return self._transcriber
+    def transcriber_for(self, batch_size: int | None = None) -> WhisperTranscriber:
+        """A transcriber belonging to one ingestion job.
+
+        Per job rather than shared, for two reasons. Batched decoding keeps mutable state across
+        calls, so two uploads running at once through a single instance would interleave it. And
+        the batch size is a per-book decision — precision for a reference work, throughput for a
+        forty-hour series — which a process-wide instance cannot express.
+
+        Loading the model costs about a second against jobs measured in minutes, and letting it go
+        with the job is what keeps ~320 MB out of a process that may then only answer questions.
+        """
+        return WhisperTranscriber(batch_size=batch_size)
 
     @property
     def graph(self):
@@ -116,14 +123,6 @@ class Services:
         warm = getattr(self.llm, "warm", None)
         if warm is not None:
             warm()
-
-    def release_transcriber(self) -> None:
-        """Drops Whisper once ingestion is done.
-
-        The model is ~320 MB and is never needed again by a deployment that ingests a book and
-        then only answers questions about it. It reloads in about a second on the next upload.
-        """
-        self._transcriber = None
 
     def invalidate(self, book_id: str) -> None:
         """Must be called after re-ingesting, or queries keep answering from the old index."""

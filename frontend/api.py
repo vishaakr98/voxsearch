@@ -89,13 +89,18 @@ def ask(
     )
 
 
-def upload(files: list, title: str, author: str, user_email: str) -> dict:
+def upload(files: list, title: str, author: str, user_email: str, fast: bool = False) -> dict:
     payload = [("files", (f.name, f.getvalue(), "application/octet-stream")) for f in files]
     return _request(
         "POST",
         "/upload-audio",
         files=payload,
-        data={"title": title, "author": author, "user_email": user_email},
+        data={
+            "title": title,
+            "author": author,
+            "user_email": user_email,
+            "fast": str(fast).lower(),
+        },
     )
 
 

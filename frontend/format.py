@@ -37,6 +37,21 @@ def playback_offset(citation_start: float, chapter_start: float) -> int:
     return max(int(citation_start - chapter_start), 0)
 
 
+def precision_note(transcription_model: str) -> str:
+    """Explains what a book's transcription mode means for the citations it produces.
+
+    The model name records the mode — `faster-whisper-base-batched8` — but "batched8" says nothing
+    to a reader wondering why playback starts before the line they clicked. Only books ingested
+    that way get a note; the precise default needs no explanation.
+    """
+    if "batched" not in transcription_model:
+        return ""
+    return (
+        "Processed in fast mode: playback may start up to ~26 seconds before a cited line, "
+        "against ~4 seconds for a normally processed book."
+    )
+
+
 def progress_summary(until_chapter: int, until_time: float) -> str:
     if until_chapter:
         return f"up to chapter {until_chapter}"

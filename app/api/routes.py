@@ -92,12 +92,18 @@ def upload_audio(
     title: str = Form(...),
     author: str = Form(""),
     user_email: str = Form(""),
+    fast: bool = Form(False),
 ) -> UploadResponse:
     """Accepts audio, then transcribes and indexes it in the background.
 
-    Returns 202 rather than 200: transcription runs at roughly 18x realtime, so an hour of audio
-    takes minutes. Holding the request open would time out and tell the caller nothing about
-    progress.
+    Returns 202 rather than 200: transcription of a whole book runs for tens of minutes — measured
+    at 11.6x realtime sustained, so about an hour for a twelve-hour audiobook. Holding the request
+    open would time out and tell the caller nothing about progress.
+
+    `fast` selects batched decoding for this book, roughly halving that at the cost of coarser
+    segments: a citation can then start playback up to ~26s before the line it quotes, against ~4s.
+    Per book because it is a per-book judgement — a reference work wants the precision, a long
+    series probably wants the throughput.
     """
     if not files:
         raise HTTPException(status_code=400, detail="no files supplied")
@@ -147,7 +153,15 @@ def upload_audio(
     ordered = in_book_order(saved)
     job = services.jobs.create(book_id=book_id, title=title, user_email=user_email)
     background.add_task(
-        run_ingestion, services, job.job_id, book_id, title, author, user_email, ordered
+        run_ingestion,
+        services,
+        job.job_id,
+        book_id,
+        title,
+        author,
+        user_email,
+        ordered,
+        services.settings.whisper_fast_batch_size if fast else 0,
     )
     return UploadResponse(
         job_id=job.job_id,
@@ -199,6 +213,7 @@ def run_ingestion(
     author: str,
     user_email: str,
     audio: list[Path],
+    batch_size: int | None = None,
 ) -> None:
     """Background worker. Never raises: an unhandled error would leave the job 'running' forever."""
     try:
@@ -207,7 +222,7 @@ def run_ingestion(
             book_id=book_id,
             title=title,
             embedder=services.embedder,
-            transcriber=services.transcriber,
+            transcriber=services.transcriber_for(batch_size),
             metadata=services.metadata,
             index_dir=services.settings.faiss_store_dir,
             author=author,
@@ -224,10 +239,6 @@ def run_ingestion(
     except Exception as error:  # noqa: BLE001 - a job must always reach a terminal state
         logger.exception("ingestion failed for %s", book_id)
         services.jobs.fail(job_id, f"{type(error).__name__}: {error}")
-    finally:
-        # Whisper is only needed while ingesting. Holding it afterwards costs ~320 MB in a process
-        # that may do nothing but answer questions for days.
-        services.release_transcriber()
 
 
 @router.get("/jobs/{job_id}", response_model=JobResponse)

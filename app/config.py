@@ -39,6 +39,9 @@ class Settings(BaseSettings):
     # playback up to ~26s before the line it refers to. Off by default: citation precision is a
     # headline feature, and this is a per-book decision, not a global one.
     whisper_batch_size: int = 0
+    # What `fast=true` on an upload means. Batching is offered per book rather than set globally,
+    # so this is the size that choice selects, not a default applied to everything.
+    whisper_fast_batch_size: int = 8
     # Beam width. Measured on a full LibriVox chapter, greedy decoding runs 1.47x faster and
     # changes ~4% of transcribed words; whether those words are better or worse is what
     # `evaluation.bench_transcription wer` exists to answer. Left at Whisper's default until it

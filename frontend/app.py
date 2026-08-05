@@ -5,7 +5,13 @@ import time
 import streamlit as st
 
 import api
-from format import playback_offset, progress_summary, stage_label, timestamp
+from format import (
+    playback_offset,
+    precision_note,
+    progress_summary,
+    stage_label,
+    timestamp,
+)
 
 st.set_page_config(page_title="VoxSearch", page_icon="🎧", layout="wide")
 
@@ -204,6 +210,14 @@ def upload_tab() -> None:
         )
         title = st.text_input("Title")
         author = st.text_input("Author or narrator")
+        fast = st.checkbox(
+            "Faster processing, less precise playback",
+            help=(
+                "Roughly halves transcription time. Citations then point at a ~26 second window "
+                "instead of ~4, so playback can start well before the line quoted. Worth it for a "
+                "long series; not for something you will cite closely."
+            ),
+        )
         submitted = st.form_submit_button("Upload and process")
 
     if submitted:
@@ -213,7 +227,13 @@ def upload_tab() -> None:
             st.error("A title is required.")
         else:
             try:
-                job = api.upload(files, title.strip(), author.strip(), st.session_state.user_email)
+                job = api.upload(
+                    files,
+                    title.strip(),
+                    author.strip(),
+                    st.session_state.user_email,
+                    fast=fast,
+                )
                 st.session_state.job_id = job["job_id"]
                 st.success(f"Processing {len(job['files'])} file(s).")
             except api.ApiError as error:
@@ -298,6 +318,9 @@ def library_tab() -> None:
                 f"Transcribed with {detail['transcription_model']} · "
                 f"embedded with {detail['embedding_model']}"
             )
+            note = precision_note(detail["transcription_model"])
+            if note:
+                st.caption(f":orange[{note}]")
 
             left, right = st.columns(2)
             if left.button("Re-process audio", key=f"re-{book['book_id']}"):

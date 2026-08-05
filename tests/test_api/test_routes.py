@@ -173,33 +173,108 @@ def test_index_stats_does_not_load_or_rebuild_indexes(client, services):
     assert services._indexes == {}, "reporting stats must not have populated the index cache"
 
 
-def test_whisper_is_released_when_ingestion_finishes(services, monkeypatch):
-    """~320 MB held for the life of a process that may only answer questions afterwards. It
-    reloads in about a second, so keeping it resident buys nothing."""
+def stub_ingestion(monkeypatch, captured: dict):
+    """Captures what run_ingestion hands to ingest_book, without running Whisper."""
     import app.api.routes as routes
     from app.services.ingestion import IngestionResult
 
-    monkeypatch.setattr(
-        routes,
-        "ingest_book",
-        lambda **kwargs: IngestionResult(
-            book_id="b",
+    def fake(**kwargs):
+        captured.update(kwargs)
+        return IngestionResult(
+            book_id=kwargs["book_id"],
             chunk_count=1,
             chapter_count=1,
             duration_seconds=1.0,
             transcription_model="fixture",
-        ),
+        )
+
+    monkeypatch.setattr(routes, "ingest_book", fake)
+    return routes
+
+
+@pytest.mark.parametrize("fast,expected", [("true", 8), ("false", 0), (None, 0)])
+def test_the_fast_flag_reaches_the_worker(client, monkeypatch, fast, expected):
+    """End to end over HTTP: the form field has to survive the route, not just the worker."""
+    import app.api.routes as routes
+
+    seen: dict = {}
+
+    def capture(services, job_id, book_id, title, author, user_email, audio, batch_size=0):
+        seen["batch_size"] = batch_size
+        services.jobs.complete(job_id, "stubbed")
+
+    monkeypatch.setattr(routes, "run_ingestion", capture)
+
+    data = {"title": "Fast Book"}
+    if fast is not None:
+        data["fast"] = fast
+    response = client.post(
+        "/upload-audio",
+        files=[("files", ("01.wav", io.BytesIO(b"RIFF one"), "audio/wav"))],
+        data=data,
     )
+
+    assert response.status_code == 202
+    assert seen["batch_size"] == expected
+
+
+def test_whisper_does_not_outlive_the_job_that_needed_it(services, monkeypatch):
+    """The model is ~320 MB and reloads in about a second. Holding it on the container meant a
+    deployment that ingested one book carried it for every query afterwards."""
+    captured: dict = {}
+    routes = stub_ingestion(monkeypatch, captured)
     job = services.jobs.create(book_id="b", title="t", user_email="")
-    services.transcriber                                     # force it to exist
-    assert services._transcriber is not None
 
     routes.run_ingestion(services, job.job_id, "b", "t", "", "", [])
 
-    assert services._transcriber is None, "Whisper must not outlive the ingestion that needed it"
+    assert captured["transcriber"] is not None, "the job still gets a transcriber"
+    assert not hasattr(services, "_transcriber"), "the container must not retain one"
 
 
-def test_whisper_is_released_even_when_ingestion_fails(services, monkeypatch):
+def test_fast_upload_selects_batched_decoding_for_that_book(services, monkeypatch):
+    """Batching is a per-book judgement — precision for a reference work, throughput for a long
+    series — so it travels with the job rather than being a process-wide setting."""
+    captured: dict = {}
+    routes = stub_ingestion(monkeypatch, captured)
+    job = services.jobs.create(book_id="b", title="t", user_email="")
+
+    routes.run_ingestion(
+        services, job.job_id, "b", "t", "", "", [], services.settings.whisper_fast_batch_size
+    )
+
+    assert captured["transcriber"].batch_size == 8
+    assert "batched8" in captured["transcriber"].transcript_model
+
+
+def test_a_normal_upload_keeps_precise_segments(services, monkeypatch):
+    captured: dict = {}
+    routes = stub_ingestion(monkeypatch, captured)
+    job = services.jobs.create(book_id="b", title="t", user_email="")
+
+    routes.run_ingestion(services, job.job_id, "b", "t", "", "", [], 0)
+
+    assert captured["transcriber"].batch_size == 0
+    assert "batched" not in captured["transcriber"].transcript_model
+
+
+def test_two_jobs_do_not_share_a_transcriber(services, monkeypatch):
+    """The batched pipeline keeps mutable decode state across calls, so two concurrent uploads
+    through one instance would interleave it."""
+    first: dict = {}
+    routes = stub_ingestion(monkeypatch, first)
+    job_a = services.jobs.create(book_id="a", title="a", user_email="")
+    routes.run_ingestion(services, job_a.job_id, "a", "a", "", "", [], 0)
+    one = first["transcriber"]
+
+    second: dict = {}
+    stub_ingestion(monkeypatch, second)
+    job_b = services.jobs.create(book_id="b", title="b", user_email="")
+    routes.run_ingestion(services, job_b.job_id, "b", "b", "", "", [], 0)
+
+    assert second["transcriber"] is not one
+
+
+def test_ingestion_failure_still_reaches_a_terminal_state(services, monkeypatch):
     import app.api.routes as routes
 
     def explode(**kwargs):
@@ -207,11 +282,9 @@ def test_whisper_is_released_even_when_ingestion_fails(services, monkeypatch):
 
     monkeypatch.setattr(routes, "ingest_book", explode)
     job = services.jobs.create(book_id="b", title="t", user_email="")
-    services.transcriber
 
     routes.run_ingestion(services, job.job_id, "b", "t", "", "", [])
 
-    assert services._transcriber is None
     assert services.jobs.get(job.job_id).status == "failed"
 
 
@@ -317,7 +390,7 @@ def test_upload_accepts_audio_and_returns_a_job(client, monkeypatch):
 
     captured = {}
 
-    def fake_ingestion(services, job_id, book_id, title, author, user_email, audio):
+    def fake_ingestion(services, job_id, book_id, title, author, user_email, audio, batch_size=0):
         captured.update(job_id=job_id, book_id=book_id, title=title, files=[p.name for p in audio])
         services.jobs.complete(job_id, "stubbed")
 
@@ -456,7 +529,7 @@ def test_the_audio_listing_agrees_with_ingestion_on_chapter_numbers(client, monk
 
     captured = {}
 
-    def fake_ingestion(services, job_id, book_id, title, author, user_email, audio):
+    def fake_ingestion(services, job_id, book_id, title, author, user_email, audio, batch_size=0):
         captured["chapters"] = {
             path.name: chapter for path, chapter in zip(audio, detect_chapters(audio))
         }
@@ -503,7 +576,7 @@ def test_multiple_files_become_one_book_with_ordered_chapters(client, monkeypatc
 
     captured = {}
 
-    def fake_ingestion(services, job_id, book_id, title, author, user_email, audio):
+    def fake_ingestion(services, job_id, book_id, title, author, user_email, audio, batch_size=0):
         captured["files"] = [p.name for p in audio]
         captured["book_id"] = book_id
         services.jobs.complete(job_id, "stubbed")

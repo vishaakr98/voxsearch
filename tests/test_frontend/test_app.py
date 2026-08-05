@@ -190,6 +190,15 @@ def test_progress_summary_describes_the_limit():
     assert progress_summary(0, 92.0) == "up to 1:32"
 
 
+def test_precision_note_only_appears_for_fast_processed_books():
+    """"batched8" in a model name tells a reader nothing about why playback starts early."""
+    from format import precision_note
+
+    assert precision_note("faster-whisper-base") == ""
+    note = precision_note("faster-whisper-base-batched8")
+    assert "26 seconds" in note and "fast mode" in note
+
+
 def test_stage_labels_are_human_readable():
     from format import stage_label
 

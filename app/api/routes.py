@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import json
 import logging
 import mimetypes
+import queue
 import shutil
+import threading
 import time
 from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 
 from app.api.deps import Services, get_services, make_book_id
 from app.api.models import (
@@ -29,6 +32,7 @@ from app.graphs.states import new_query_state
 from app.nodes.generation.self_check import citations
 from app.services.ingestion import IngestionError, ingest_book
 from app.services.job_service import JobRecord
+from app.services.llm_service import streaming_to
 from app.services.metadata_service import BookRecord
 
 logger = logging.getLogger(__name__)
@@ -341,6 +345,10 @@ def ask(services: Deps, request: AskRequest) -> AskResponse:
         raise HTTPException(status_code=404, detail=f"no index for book {request.book_id!r}")
     elapsed = time.perf_counter() - started
 
+    return build_ask_response(final, elapsed)
+
+
+def build_ask_response(final: dict, elapsed: float) -> AskResponse:
     return AskResponse(
         answer=final.get("answer", ""),
         query_type=final.get("query_type", ""),
@@ -366,6 +374,69 @@ def ask(services: Deps, request: AskRequest) -> AskResponse:
         self_check=final.get("self_check_results", {}),
         warnings=final.get("errors", []),
         elapsed_seconds=round(elapsed, 2),
+    )
+
+
+@router.post("/qa/ask/stream")
+def ask_stream(services: Deps, request: AskRequest) -> StreamingResponse:
+    """The same query, delivered as it happens.
+
+    Answering takes tens of seconds, nearly all of it the two model calls. Waiting for the whole
+    pipeline before showing anything means a spinner for the entire time with no way to tell work
+    from a hang; the first token arrives in a couple of seconds.
+
+    The graph is unchanged and still runs to completion — verification, retries and all. This only
+    forwards what it produces on the way. The final `done` event carries exactly the payload
+    `/qa/ask` would have returned, so a caller that cannot stream loses nothing but the wait.
+    """
+    if services.metadata.get_book(request.book_id) is None:
+        raise HTTPException(status_code=404, detail=f"unknown book {request.book_id!r}")
+
+    state = new_query_state(
+        query=request.query,
+        book_id=request.book_id,
+        until_chapter=request.until_chapter,
+        until_time_seconds=request.until_time_seconds,
+        session_id=request.session_id,
+        user_email=request.user_email,
+    )
+    events: "queue.Queue[tuple[str, object] | None]" = queue.Queue()
+
+    def run() -> None:
+        # The sink is context-local, so it has to be installed in the thread that runs the graph.
+        started = time.perf_counter()
+        try:
+            with streaming_to(lambda kind, text: events.put((kind, text))):
+                final: dict = {}
+                for update in services.graph.stream(state, stream_mode="updates"):
+                    for node, payload in update.items():
+                        final.update(payload or {})
+                        events.put(("stage", node))
+            events.put(("done", build_ask_response(final, time.perf_counter() - started).model_dump()))
+        except KeyError:
+            events.put(("error", f"no index for book {request.book_id!r}"))
+        except Exception as error:  # noqa: BLE001 - the stream must always terminate
+            logger.exception("streaming ask failed for %s", request.book_id)
+            events.put(("error", f"{type(error).__name__}: {error}"))
+        finally:
+            events.put(None)
+
+    threading.Thread(target=run, daemon=True).start()
+
+    def body():
+        while True:
+            item = events.get()
+            if item is None:
+                return
+            kind, payload = item
+            yield f"event: {kind}\ndata: {json.dumps(payload)}\n\n"
+
+    return StreamingResponse(
+        body(),
+        media_type="text/event-stream",
+        # Without this an nginx or similar in front would buffer the whole response and undo the
+        # point of streaming it.
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
 
 

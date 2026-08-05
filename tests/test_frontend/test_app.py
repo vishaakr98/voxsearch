@@ -84,6 +84,13 @@ def stub(monkeypatch=None, **overrides):
         ],
         "list_jobs": lambda user_email: [],
         "ask": lambda *args, **kwargs: ANSWER,
+        # The chat tab streams. Replays the same answer as a token stream so the rendering path
+        # under test is the one a reader actually gets.
+        "ask_streaming": lambda *args, **kwargs: iter(
+            [("start", ""), ("stage", "generate")]
+            + [("token", word + " ") for word in ANSWER["answer"].split(" ")]
+            + [("done", ANSWER)]
+        ),
     }
     defaults.update(overrides)
     for name, value in defaults.items():
@@ -151,7 +158,7 @@ def test_api_error_while_asking_is_reported(monkeypatch):
     def boom(*args, **kwargs):
         raise api_module.ApiError("the API did not respond within 180s")
 
-    app = stub(monkeypatch, ask=boom).run()
+    app = stub(monkeypatch, ask=boom, ask_streaming=boom).run()
     app.chat_input[0].set_value("Who was the keeper?").run()
     assert not app.exception
     assert any("did not respond" in str(item.value) for item in app.error)

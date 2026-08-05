@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 import logging
 import time
-from typing import Protocol, TypeVar
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Callable, Iterator, Protocol, TypeVar
 
 import ollama
 from pydantic import BaseModel, ValidationError
@@ -13,6 +15,30 @@ from app.config import get_settings
 logger = logging.getLogger(__name__)
 
 Schema = TypeVar("Schema", bound=BaseModel)
+
+# Where generated tokens go while a request wants to watch them arrive.
+#
+# Context-local rather than a parameter so that streaming is a property of the caller instead of
+# something every node between the endpoint and the model has to know about and forward. The graph,
+# its nodes and the LLM protocol are all unchanged; only the endpoint that wants tokens opts in.
+#
+# Contexts are per-thread, so the sink must be installed in the same thread that runs the graph.
+_token_sink: ContextVar[Callable[[str, str], None] | None] = ContextVar("token_sink", default=None)
+
+
+@contextmanager
+def streaming_to(sink: Callable[[str, str], None]) -> Iterator[None]:
+    """Forwards generated tokens to `sink` for the duration of the block.
+
+    The sink is called with ("start", "") when a completion begins and ("token", text) for each
+    chunk. The start marker matters because an answer that fails self-check is regenerated, and a
+    reader watching the first attempt needs to see it replaced rather than appended to.
+    """
+    token = _token_sink.set(sink)
+    try:
+        yield
+    finally:
+        _token_sink.reset(token)
 
 
 class LLM(Protocol):
@@ -100,6 +126,9 @@ class OllamaLLM:
             logger.warning("ollama warm-up failed: %s", error)
 
     def complete(self, prompt: str, system: str = "") -> str:
+        sink = _token_sink.get()
+        if sink is not None:
+            return self._complete_streaming(prompt, system, sink)
         try:
             response = self._client.chat(
                 model=self.model,
@@ -111,6 +140,31 @@ class OllamaLLM:
             logger.warning("ollama completion failed: %s", error)
             return ""
         return (response.message.content or "").strip()
+
+    def _complete_streaming(self, prompt: str, system: str, sink) -> str:
+        """Same completion, forwarded token by token as it arrives.
+
+        Returns the whole answer exactly as the blocking path does, so every node downstream —
+        including the self-check that may reject it — is unaffected by whether anyone was watching.
+        """
+        parts: list[str] = []
+        try:
+            sink("start", "")
+            for chunk in self._client.chat(
+                model=self.model,
+                messages=self._messages(prompt, system),
+                options=self._options(),
+                keep_alive=self.keep_alive,
+                stream=True,
+            ):
+                piece = chunk.message.content or ""
+                if piece:
+                    parts.append(piece)
+                    sink("token", piece)
+        except Exception as error:
+            logger.warning("ollama streaming completion failed: %s", error)
+            return "".join(parts).strip()
+        return "".join(parts).strip()
 
     def structured(self, prompt: str, schema: type[Schema], system: str = "") -> Schema | None:
         """Constrains decoding to the schema, then validates and retries once.

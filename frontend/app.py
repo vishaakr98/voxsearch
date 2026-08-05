@@ -183,17 +183,55 @@ def chat_tab(book: dict, until_chapter: int, until_time: float) -> None:
     with st.chat_message("user"):
         st.write(question)
     with st.chat_message("assistant"):
-        with st.spinner("Searching the recording..."):
-            try:
-                result = api.ask(
-                    question, book_id, until_chapter, until_time, st.session_state.user_email
-                )
-            except api.ApiError as error:
-                st.error(str(error))
-                return
+        try:
+            result = stream_answer(question, book_id, until_chapter, until_time)
+        except api.ApiError as error:
+            st.error(str(error))
+            return
+        if result is None:
+            st.error("The service ended the answer without returning one.")
+            return
         render_answer(book_id, result)
 
     history.append({"question": question, "result": result})
+
+
+def stream_answer(question: str, book_id: str, until_chapter: int, until_time: float) -> dict | None:
+    """Shows the answer forming, and returns the finished payload.
+
+    The text is written into a placeholder that is cleared once the real answer is rendered, so
+    what the reader watches is replaced by the verified version with its citations and playback
+    rather than sitting above it as a duplicate.
+
+    An answer that fails verification is regenerated, which is what the "start" event marks: the
+    reader is watching a draft that was withdrawn, and appending the replacement to it would show
+    two answers run together.
+    """
+    placeholder = st.empty()
+    stages = st.empty()
+    text = ""
+    result: dict | None = None
+
+    for kind, payload in api.ask_streaming(
+        question, book_id, until_chapter, until_time, st.session_state.user_email
+    ):
+        if kind == "start":
+            text = ""
+        elif kind == "token":
+            text += payload
+            placeholder.markdown(text + "▌")
+        elif kind == "stage":
+            stages.caption(stage_label(payload))
+        elif kind == "error":
+            placeholder.empty()
+            stages.empty()
+            raise api.ApiError(str(payload))
+        elif kind == "done":
+            result = payload
+
+    placeholder.empty()
+    stages.empty()
+    return result
 
 
 def upload_tab() -> None:

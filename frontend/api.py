@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from typing import Any
 
@@ -87,6 +88,45 @@ def ask(
             "user_email": user_email,
         },
     )
+
+
+def ask_streaming(
+    query: str,
+    book_id: str,
+    until_chapter: int = 0,
+    until_time_seconds: float = 0.0,
+    user_email: str = "",
+):
+    """Yields ("start"|"token"|"stage"|"done"|"error", payload) as the answer is produced.
+
+    Same query as `ask`, and the final `done` payload is the same dictionary — the difference is
+    that the caller can show the answer forming instead of waiting tens of seconds for all of it.
+    """
+    payload = {
+        "query": query,
+        "book_id": book_id,
+        "until_chapter": until_chapter,
+        "until_time_seconds": until_time_seconds,
+        "user_email": user_email,
+    }
+    try:
+        with requests.post(
+            f"{base_url()}/qa/ask/stream", json=payload, timeout=TIMEOUT, stream=True
+        ) as response:
+            if response.status_code >= 400:
+                raise ApiError(_detail(response))
+            kind = ""
+            for line in response.iter_lines(decode_unicode=True):
+                if not line:
+                    continue
+                if line.startswith("event: "):
+                    kind = line[7:]
+                elif line.startswith("data: "):
+                    yield kind, json.loads(line[6:])
+    except requests.exceptions.ConnectionError:
+        raise ApiError(f"cannot reach the API at {base_url()} — is it running?")
+    except requests.exceptions.Timeout:
+        raise ApiError(f"the API did not respond within {TIMEOUT:.0f}s")
 
 
 def upload(files: list, title: str, author: str, user_email: str, fast: bool = False) -> dict:

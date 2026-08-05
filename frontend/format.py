@@ -8,6 +8,7 @@ that must be importable by name cannot live there.
 from __future__ import annotations
 
 STAGE_LABELS = {
+    # Ingestion job stages.
     "queued": "Queued",
     "transcribing": "Transcribing audio",
     "validating": "Checking transcript quality",
@@ -15,6 +16,19 @@ STAGE_LABELS = {
     "embedding": "Building embeddings",
     "indexing": "Writing the index",
     "done": "Done",
+    # Query graph nodes, reported while an answer is being streamed. Named for what the reader is
+    # waiting on rather than for the node, which is an implementation detail.
+    "analyse_query": "Reading the question",
+    "spoiler_filter": "Applying your progress",
+    "faiss_search": "Searching the recording",
+    "score_relevance": "Ranking passages",
+    "requery": "Rephrasing the search",
+    "context_assembly": "Gathering passages",
+    "generate": "Writing the answer",
+    "self_check": "Checking the answer",
+    "bump_retry": "Trying again",
+    "disclaim": "Adding a caveat",
+    "no_content": "Nothing found",
 }
 
 

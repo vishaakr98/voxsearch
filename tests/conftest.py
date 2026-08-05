@@ -70,6 +70,15 @@ class ScriptedLLM:
     def complete(self, prompt: str, system: str = "") -> str:
         self.prompts.append(prompt)
         self.systems.append(system)
+        # Honours the token sink the way OllamaLLM does, so tests of the streaming endpoint
+        # exercise the real path rather than a version of it that never emits anything.
+        from app.services.llm_service import _token_sink
+
+        sink = _token_sink.get()
+        if sink is not None:
+            sink("start", "")
+            for word in self.completion.split(" "):
+                sink("token", word + " ")
         return self.completion
 
     def structured(self, prompt: str, schema, system: str = ""):

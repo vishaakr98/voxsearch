@@ -1,4 +1,5 @@
 import io
+import json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -123,6 +124,68 @@ def test_ask_applies_the_spoiler_filter(client):
     assert body["chunks_visible"] < body["chunks_total"]
     assert all(chunk["chapter_id"] == 1 for chunk in body["retrieved"])
     assert not any("Marianne" in chunk["text"] for chunk in body["retrieved"])
+
+
+def sse_events(response) -> list[tuple[str, str]]:
+    """Parses an SSE body into (event, data) pairs."""
+    events = []
+    for block in response.text.split("\n\n"):
+        if not block.strip():
+            continue
+        kind = data = ""
+        for line in block.splitlines():
+            if line.startswith("event: "):
+                kind = line[7:]
+            elif line.startswith("data: "):
+                data = line[6:]
+        events.append((kind, data))
+    return events
+
+
+def test_ask_stream_delivers_tokens_before_the_final_payload(client):
+    """The whole answer takes tens of seconds; the first token should not."""
+    response = client.post(
+        "/qa/ask/stream", json={"query": "Who was the keeper?", "book_id": "kessel-point"}
+    )
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+
+    events = sse_events(response)
+    kinds = [kind for kind, _ in events]
+
+    assert "token" in kinds, "the answer must arrive as it is generated"
+    assert kinds[-1] == "done", "the stream must end with the complete payload"
+    assert kinds.index("token") < kinds.index("done"), "tokens must precede the final payload"
+    assert "start" in kinds, "a fresh generation must be signalled so the reader can reset"
+
+
+def test_ask_stream_final_payload_matches_the_blocking_endpoint(client):
+    """A caller that cannot stream loses the wait, not the answer."""
+    body = {"query": "Who was the keeper?", "book_id": "kessel-point"}
+    blocking = client.post("/qa/ask", json=body).json()
+    streamed = json.loads(
+        next(data for kind, data in sse_events(client.post("/qa/ask/stream", json=body)) if kind == "done")
+    )
+
+    for field in ("answer", "query_type", "chunks_visible", "chunks_total", "audio_references"):
+        assert streamed[field] == blocking[field], f"{field} differs between the two endpoints"
+
+
+def test_ask_stream_reports_the_stages_it_passes_through(client):
+    stages = [
+        json.loads(data)
+        for kind, data in sse_events(
+            client.post("/qa/ask/stream", json={"query": "Who?", "book_id": "kessel-point"})
+        )
+        if kind == "stage"
+    ]
+    assert "generate" in stages
+    assert "faiss_search" in stages
+
+
+def test_ask_stream_on_an_unknown_book_is_404(client):
+    response = client.post("/qa/ask/stream", json={"query": "x", "book_id": "nope"})
+    assert response.status_code == 404
 
 
 def test_ask_on_an_unknown_book_is_404(client):

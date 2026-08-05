@@ -156,6 +156,87 @@ def test_index_stats_for_unknown_book_is_404(client):
     assert client.get("/vector-db/stats/nope").status_code == 404
 
 
+def test_index_stats_does_not_load_or_rebuild_indexes(client, services):
+    """The endpoint reports on indexes without touching them.
+
+    It used to call `index_for` per book, which pulled the whole library into a cache nothing
+    evicted — and, for any book whose index file was missing, re-embedded it synchronously inside
+    the request. Opening the admin page could therefore re-embed the entire library.
+    """
+    directory = services.settings.faiss_store_dir / "kessel-point"
+    assert not directory.exists(), "fixture stored no index, so a rebuild would be observable"
+
+    stats = client.get("/vector-db/stats").json()
+    assert stats[0]["vectors"] > 0, "stats must still be reported"
+
+    assert not directory.exists(), "reporting stats must not have rebuilt the index"
+    assert services._indexes == {}, "reporting stats must not have populated the index cache"
+
+
+def test_whisper_is_released_when_ingestion_finishes(services, monkeypatch):
+    """~320 MB held for the life of a process that may only answer questions afterwards. It
+    reloads in about a second, so keeping it resident buys nothing."""
+    import app.api.routes as routes
+    from app.services.ingestion import IngestionResult
+
+    monkeypatch.setattr(
+        routes,
+        "ingest_book",
+        lambda **kwargs: IngestionResult(
+            book_id="b",
+            chunk_count=1,
+            chapter_count=1,
+            duration_seconds=1.0,
+            transcription_model="fixture",
+        ),
+    )
+    job = services.jobs.create(book_id="b", title="t", user_email="")
+    services.transcriber                                     # force it to exist
+    assert services._transcriber is not None
+
+    routes.run_ingestion(services, job.job_id, "b", "t", "", "", [])
+
+    assert services._transcriber is None, "Whisper must not outlive the ingestion that needed it"
+
+
+def test_whisper_is_released_even_when_ingestion_fails(services, monkeypatch):
+    import app.api.routes as routes
+
+    def explode(**kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(routes, "ingest_book", explode)
+    job = services.jobs.create(book_id="b", title="t", user_email="")
+    services.transcriber
+
+    routes.run_ingestion(services, job.job_id, "b", "t", "", "", [])
+
+    assert services._transcriber is None
+    assert services.jobs.get(job.job_id).status == "failed"
+
+
+def test_index_cache_evicts_least_recently_used(services, kessel_chunks):
+    """Each cached index holds its vectors and every chunk's text, so an unbounded cache grows
+    with the size of the library rather than with what is being read."""
+    services.settings.index_cache_size = 2
+    for book_id in ("book-a", "book-b", "book-c"):
+        services.metadata.upsert_book(
+            book_id=book_id,
+            title=book_id,
+            chunks=kessel_chunks,
+            embedding_model=services.embedder.model_name,
+            transcription_model="fixture",
+        )
+
+    services.index_for("book-a")
+    services.index_for("book-b")
+    services.index_for("book-a")          # refreshes a, so b is now the oldest
+    services.index_for("book-c")
+
+    assert set(services._indexes) == {"book-a", "book-c"}
+    assert len(services._indexes) == 2
+
+
 def test_index_is_rebuilt_when_the_file_is_missing(client, services):
     """SQLite is the source of truth: a lost index costs one round of embedding, not a
     re-transcription."""

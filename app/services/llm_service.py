@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from typing import Protocol, TypeVar
 
 import ollama
@@ -50,17 +51,53 @@ class OllamaLLM:
         self.host = host or settings.llm_host
         self.temperature = temperature if temperature is not None else settings.llm_temperature
         self.num_ctx = num_ctx or settings.llm_context_tokens
+        self.keep_alive = settings.llm_keep_alive
         self._client = ollama.Client(
             host=self.host, timeout=timeout or settings.llm_timeout_seconds
         )
+        self._is_available = False
+        self._checked_until = 0.0
 
-    def available(self) -> bool:
+    def available(self, refresh: bool = False) -> bool:
+        """Whether the model is loadable, cached for a few seconds.
+
+        `/health` is polled by the readiness probe once a second, by the Docker healthcheck every
+        thirty, and twice by every Streamlit rerun. Each uncached answer is an HTTP round trip,
+        and when Ollama is unreachable-but-not-refused it blocks for the full client timeout and
+        logs a warning — so an outage produced hundreds of slow, identical log lines.
+        """
+        now = time.monotonic()
+        if not refresh and now < self._checked_until:
+            return self._is_available
+
         try:
             names = {m.model for m in self._client.list().models}
+            result = any(n == self.model or n.startswith(f"{self.model}:") for n in names)
         except Exception as error:
-            logger.warning("ollama unreachable at %s: %s", self.host, error)
-            return False
-        return any(name == self.model or name.startswith(f"{self.model}:") for name in names)
+            if self._is_available or not self._checked_until:
+                logger.warning("ollama unreachable at %s: %s", self.host, error)
+            result = False
+
+        self._is_available = result
+        self._checked_until = now + get_settings().llm_availability_ttl_seconds
+        return result
+
+    def warm(self) -> None:
+        """Loads the model now so the first real question does not pay for it.
+
+        Ollama unloads after five minutes idle, and reloading an 8B model measured ~10s. That
+        cost otherwise lands on whichever question happens to be first — including the first one
+        after every restart, which is the one that forms the impression.
+        """
+        try:
+            self._client.chat(
+                model=self.model,
+                messages=[{"role": "user", "content": "ok"}],
+                options={**self._options(), "num_predict": 1},
+                keep_alive=self.keep_alive,
+            )
+        except Exception as error:
+            logger.warning("ollama warm-up failed: %s", error)
 
     def complete(self, prompt: str, system: str = "") -> str:
         try:
@@ -68,6 +105,7 @@ class OllamaLLM:
                 model=self.model,
                 messages=self._messages(prompt, system),
                 options=self._options(),
+                keep_alive=self.keep_alive,
             )
         except Exception as error:
             logger.warning("ollama completion failed: %s", error)
@@ -89,6 +127,7 @@ class OllamaLLM:
                     messages=self._messages(prompt, system),
                     format=schema.model_json_schema(),
                     options=self._options(),
+                    keep_alive=self.keep_alive,
                 )
                 return schema.model_validate_json(response.message.content or "")
             except (ValidationError, json.JSONDecodeError) as error:

@@ -186,6 +186,27 @@ class MetadataStore:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def count_books(self) -> int:
+        """A count, without reading every column of every row to take its length."""
+        with self.connect() as connection:
+            return int(connection.execute("SELECT count(*) FROM books").fetchone()[0])
+
+    def chapters_by_book(self) -> dict[str, list[int]]:
+        """Chapter ids for every book, in one query.
+
+        The library-wide stats endpoint needs this for all books at once. Asking per book made it
+        N+1; asking the FAISS index made it N index loads, which is worse still.
+        """
+        with self.connect() as connection:
+            rows = connection.execute(
+                """SELECT book_id, chapter_id FROM chunks
+                   GROUP BY book_id, chapter_id ORDER BY book_id, chapter_id"""
+            ).fetchall()
+        grouped: dict[str, list[int]] = {}
+        for row in rows:
+            grouped.setdefault(row["book_id"], []).append(row["chapter_id"])
+        return grouped
+
     def delete_book(self, book_id: str) -> bool:
         with self.connect() as connection:
             cursor = connection.execute("DELETE FROM books WHERE book_id = ?", (book_id,))

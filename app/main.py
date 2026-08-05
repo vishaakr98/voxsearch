@@ -41,12 +41,18 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         if orphaned:
             logger.warning("marked %d interrupted job(s) as failed", orphaned)
 
+        # Both models are lazy in a way that charges the first user rather than the boot: the
+        # embedder builds its compute graph on first encode, and Ollama loads weights on first
+        # chat. Paying both here moves the cost to where it is expected.
+        services.warm()
+
+        llm_available = services.llm.available()
         logger.info(
             "ready: embeddings=%s llm=%s(%s) books=%d",
             services.embedder.model_name,
             services.settings.llm_model,
-            "available" if services.llm.available() else "unavailable",
-            len(services.metadata.list_books()),
+            "available" if llm_available else "unavailable",
+            services.metadata.count_books(),
         )
         yield
         app.state.services = None

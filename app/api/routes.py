@@ -29,6 +29,7 @@ from app.graphs.states import new_query_state
 from app.nodes.generation.self_check import citations
 from app.services.ingestion import IngestionError, ingest_book
 from app.services.job_service import JobRecord
+from app.services.metadata_service import BookRecord
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -79,7 +80,7 @@ def health(services: Deps) -> HealthResponse:
         llm_model=services.settings.llm_model,
         llm_available=services.llm.available(),
         transcription_model=services.settings.whisper_model,
-        books=len(services.metadata.list_books()),
+        books=services.metadata.count_books(),
     )
 
 
@@ -223,6 +224,10 @@ def run_ingestion(
     except Exception as error:  # noqa: BLE001 - a job must always reach a terminal state
         logger.exception("ingestion failed for %s", book_id)
         services.jobs.fail(job_id, f"{type(error).__name__}: {error}")
+    finally:
+        # Whisper is only needed while ingesting. Holding it afterwards costs ~320 MB in a process
+        # that may do nothing but answer questions for days.
+        services.release_transcriber()
 
 
 @router.get("/jobs/{job_id}", response_model=JobResponse)
@@ -353,23 +358,46 @@ def ask(services: Deps, request: AskRequest) -> AskResponse:
     )
 
 
+def stats_from_metadata(services: Services, book: BookRecord, chapters: list[int]) -> IndexStats:
+    """Index statistics without touching the index.
+
+    Dimension comes from the live embedder rather than the stored vectors. A book embedded by a
+    different model would report today's width, which is a cosmetic inaccuracy in a stats view and
+    the price of not loading the index to find out.
+    """
+    return IndexStats(
+        book_id=book.book_id,
+        vectors=book.chunk_count,
+        dimension=services.embedder.dimension,
+        embedding_model=book.embedding_model or services.embedder.model_name,
+        chapters=chapters,
+        duration_seconds=book.duration_seconds,
+    )
+
+
 @router.get("/vector-db/stats", response_model=list[IndexStats])
 def index_stats(services: Deps) -> list[IndexStats]:
-    stats = []
-    for book in services.metadata.list_books():
-        try:
-            stats.append(IndexStats(book_id=book.book_id, **services.index_for(book.book_id).stats()))
-        except (KeyError, IngestionError):
-            continue
-    return stats
+    """Served from SQLite, which already holds every field this returns.
+
+    Reading the indexes here meant one load per book into a cache nothing evicts, so opening the
+    admin page pulled the whole library into memory. Worse, `index_for` rebuilds when an index file
+    is missing — so a single GET could re-embed every book in the library, synchronously, inside
+    the request.
+    """
+    chapters = services.metadata.chapters_by_book()
+    return [
+        stats_from_metadata(services, book, chapters.get(book.book_id, []))
+        for book in services.metadata.list_books()
+    ]
 
 
 @router.get("/vector-db/stats/{book_id}", response_model=IndexStats)
 def index_stats_for(services: Deps, book_id: str) -> IndexStats:
-    try:
-        return IndexStats(book_id=book_id, **services.index_for(book_id).stats())
-    except (KeyError, IngestionError):
+    book = services.metadata.get_book(book_id)
+    if book is None:
         raise HTTPException(status_code=404, detail=f"no index for book {book_id!r}")
+    chapters = [row["chapter_id"] for row in services.metadata.get_chapters(book_id)]
+    return stats_from_metadata(services, book, chapters)
 
 
 @router.get("/books/{book_id}/audio", response_model=list[AudioFile])

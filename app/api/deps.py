@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -13,6 +14,8 @@ from app.nodes.embedding.embed import Embedder
 from app.nodes.transcription.transcribe import WhisperTranscriber
 from app.services.faiss_service import BookIndex, load_index
 from app.services.ingestion import rebuild_index
+
+logger = logging.getLogger(__name__)
 from app.services.job_service import JobStore
 from app.services.llm_service import LLM, get_llm
 from app.services.metadata_service import MetadataStore
@@ -79,9 +82,15 @@ class Services:
 
         A missing index file is recoverable rather than fatal because SQLite holds the chunk
         text — the cost is one round of embedding, not re-transcribing the audio.
+
+        The cache is bounded and least-recently-used. It held every book ever queried before, which
+        is fine for a reader with three audiobooks and a leak for a library with two hundred: each
+        entry keeps the vectors *and* every chunk's text resident.
         """
-        if book_id in self._indexes:
-            return self._indexes[book_id]
+        index = self._indexes.pop(book_id, None)
+        if index is not None:
+            self._indexes[book_id] = index          # refresh recency
+            return index
 
         directory = self.settings.faiss_store_dir / book_id
         try:
@@ -94,7 +103,27 @@ class Services:
             )
 
         self._indexes[book_id] = index
+        while len(self._indexes) > self.settings.index_cache_size:
+            self._indexes.pop(next(iter(self._indexes)))
         return index
+
+    def warm(self) -> None:
+        """Pays the first-call costs of both models at startup rather than on a user's query."""
+        try:
+            self.embedder.encode(["warm"])
+        except Exception:  # noqa: BLE001 - a warm-up must never stop the service starting
+            logger.warning("embedder warm-up failed", exc_info=True)
+        warm = getattr(self.llm, "warm", None)
+        if warm is not None:
+            warm()
+
+    def release_transcriber(self) -> None:
+        """Drops Whisper once ingestion is done.
+
+        The model is ~320 MB and is never needed again by a deployment that ingests a book and
+        then only answers questions about it. It reloads in about a second on the next upload.
+        """
+        self._transcriber = None
 
     def invalidate(self, book_id: str) -> None:
         """Must be called after re-ingesting, or queries keep answering from the old index."""

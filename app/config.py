@@ -22,6 +22,11 @@ class Settings(BaseSettings):
     chunk_overlap_ratio: float = 0.20
     silence_gap_seconds: float = 2.0
 
+    # Books whose index stays resident. Each entry holds the vectors and every chunk's text —
+    # roughly 2-3 MB for a 12-hour book — so an unbounded cache grows with the library rather than
+    # with what is actually being read.
+    index_cache_size: int = 8
+
     whisper_model: str = "base"
     whisper_device: str = "cpu"
     # int8 rather than float32: CTranslate2 has no Metal backend, so Whisper is CPU-bound on
@@ -34,6 +39,18 @@ class Settings(BaseSettings):
     # playback up to ~26s before the line it refers to. Off by default: citation precision is a
     # headline feature, and this is a per-book decision, not a global one.
     whisper_batch_size: int = 0
+    # Beam width. Measured on a full LibriVox chapter, greedy decoding runs 1.47x faster and
+    # changes ~4% of transcribed words; whether those words are better or worse is what
+    # `evaluation.bench_transcription wer` exists to answer. Left at Whisper's default until it
+    # does — a 1.5x speedup is not worth an unmeasured accuracy regression.
+    whisper_beam_size: int = 5
+    # Empty auto-detects, which costs one encoder pass per file. Naming the language skips it, and
+    # the multilingual "base" checkpoint needs it to skip: base.en would short-circuit on its own.
+    whisper_language: str = ""
+    # 0 lets CTranslate2 choose (it documents 4). num_workers > 1 is what allows concurrent
+    # transcribe() calls to overlap rather than serialise inside CTranslate2.
+    whisper_cpu_threads: int = 0
+    whisper_num_workers: int = 1
 
     # Whisper's own published decoding thresholds, reused rather than invented. OpenAI derived
     # them empirically to detect failed decodes, which is exactly what the gate needs.
@@ -50,6 +67,13 @@ class Settings(BaseSettings):
     llm_temperature: float = 0.0
     llm_timeout_seconds: float = 120.0
     llm_context_tokens: int = 8192
+    # How long Ollama keeps the model resident between questions. Its default is five minutes,
+    # after which a reader returning from a coffee pays a ~10s reload before the first token. -1
+    # keeps it loaded; set a duration like "10m" to give the memory back on a shared machine.
+    llm_keep_alive: str = "-1"
+    # How long an availability answer is reused. /health is polled once a second by the readiness
+    # probe and twice per Streamlit rerun, and each real probe is a round trip to Ollama.
+    llm_availability_ttl_seconds: float = 10.0
     llm_answer_reserve_tokens: int = 800
 
     # Off by default: ablation on the Kessel fixture measured hit@1 0.75 -> 0.50 and

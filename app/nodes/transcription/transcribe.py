@@ -69,6 +69,10 @@ class WhisperTranscriber:
         compute_type: str | None = None,
         vad_filter: bool | None = None,
         batch_size: int | None = None,
+        beam_size: int | None = None,
+        language: str | None = None,
+        cpu_threads: int | None = None,
+        num_workers: int | None = None,
     ) -> None:
         settings = get_settings()
         self.model_size = model_size or settings.whisper_model
@@ -76,6 +80,10 @@ class WhisperTranscriber:
         self.compute_type = compute_type or settings.whisper_compute_type
         self.vad_filter = settings.whisper_vad_filter if vad_filter is None else vad_filter
         self.batch_size = settings.whisper_batch_size if batch_size is None else batch_size
+        self.beam_size = settings.whisper_beam_size if beam_size is None else beam_size
+        self.language = (settings.whisper_language if language is None else language) or None
+        self.cpu_threads = settings.whisper_cpu_threads if cpu_threads is None else cpu_threads
+        self.num_workers = settings.whisper_num_workers if num_workers is None else num_workers
         # BatchedInferencePipeline takes its clip timestamps from VAD, and without them refuses
         # anything longer than 30 seconds. Batching and VAD are separate documented knobs, so the
         # combination is rejected here rather than as a RuntimeError partway through an ingestion.
@@ -105,7 +113,12 @@ class WhisperTranscriber:
             from faster_whisper import WhisperModel
 
             self._model = WhisperModel(
-                self.model_size, device=self.device, compute_type=self.compute_type
+                self.model_size,
+                device=self.device,
+                compute_type=self.compute_type,
+                cpu_threads=self.cpu_threads,
+                num_workers=self.num_workers,
+                local_files_only=get_settings().offline_models,
             )
         return self._model
 
@@ -125,12 +138,22 @@ class WhisperTranscriber:
 
         # VAD trimming matters for quality, not just speed: Whisper hallucinates confident text
         # over silence, and skipping non-speech removes the opportunity.
+        #
+        # `temperature` and `condition_on_previous_text` are deliberately left at their defaults.
+        # Both were measured on a full LibriVox chapter and neither made any difference to
+        # throughput, despite the batched pipeline hardcoding both — the speed there comes from
+        # batching, not from what it disables.
+        options = {
+            "vad_filter": self.vad_filter,
+            "beam_size": self.beam_size,
+            "language": self.language,
+        }
         if self.batch_size > 0:
             segments, info = self.pipeline.transcribe(
-                str(path), batch_size=self.batch_size, vad_filter=self.vad_filter
+                str(path), batch_size=self.batch_size, **options
             )
         else:
-            segments, info = self.model.transcribe(str(path), vad_filter=self.vad_filter)
+            segments, info = self.model.transcribe(str(path), **options)
 
         collected = tuple(
             TranscribedSegment(

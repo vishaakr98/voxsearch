@@ -49,6 +49,46 @@ def state_for(answer, **kw):
     return state
 
 
+def test_cited_context_keeps_only_the_excerpts_the_answer_cites():
+    """The audit is one of two model calls a question costs, and it was re-reading every excerpt
+    to place claims that each already name their source."""
+    from app.nodes.generation.self_check import cited_context
+
+    chunks = [
+        chunk(1, 12.1, "Elias Thorn served the light for thirty-one years."),
+        chunk(2, 90.0, "The lamp was replaced in the spring of that year."),
+        chunk(3, 200.0, "Fog rolled in from the eastern shoals every autumn."),
+    ]
+    full = "\n\n".join(f"[ch{c['chapter_id']} {int(c['start_time']) // 60}:"
+                       f"{int(c['start_time']) % 60:02d}] {c['text']}" for c in chunks)
+
+    scoped = cited_context("He served thirty-one years. [ch1 0:12]", chunks, full)
+
+    assert "Elias Thorn" in scoped
+    assert "lamp was replaced" not in scoped
+    assert "Fog rolled in" not in scoped
+    assert len(scoped) < len(full)
+
+
+def test_cited_context_falls_back_when_the_answer_cites_nothing():
+    """Nothing to narrow to. The coverage check fails such an answer on its own account."""
+    from app.nodes.generation.self_check import cited_context
+
+    chunks = [chunk(1, 12.1, "Elias Thorn served the light for thirty-one years.")]
+    full = "[ch1 0:12] Elias Thorn served the light for thirty-one years."
+    assert cited_context("He served a long time.", chunks, full) == full
+
+
+def test_cited_context_falls_back_when_no_marker_matches_a_shown_chunk():
+    """An invented citation must not shrink the audit to nothing — check_citations_exist reports
+    the invention separately, and the grounding check still needs something to work against."""
+    from app.nodes.generation.self_check import cited_context
+
+    chunks = [chunk(1, 12.1, "Elias Thorn served the light for thirty-one years.")]
+    full = "[ch1 0:12] Elias Thorn served the light for thirty-one years."
+    assert cited_context("Something else. [ch9 9:99]", chunks, full) == full
+
+
 def test_citations_are_parsed_to_chapter_and_seconds():
     assert citations("stuff [ch2 1:32] more [ch3 12:05]") == [(2, 92), (3, 725)]
     assert citations("no markers here") == []

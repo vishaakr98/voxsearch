@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 from app.config import get_settings
 from app.graphs.states import QueryState
+from app.nodes.generation.context_assembly import header
 from app.services.llm_service import LLM
 
 CITATION = re.compile(r"\[ch(\d+)\s+(\d+):(\d{2})\]")
@@ -120,6 +121,32 @@ def looks_like_refusal(answer: str) -> bool:
     return any(marker in lowered for marker in REFUSAL_MARKERS)
 
 
+def cited_context(answer: str, context_chunks: Sequence[dict[str, Any]], full: str) -> str:
+    """The excerpts the answer actually cites, rather than every excerpt it was shown.
+
+    The audit is the second of only two model calls a question costs, and it was being handed the
+    whole assembled context — up to ~3,200 tokens — to locate claims that each already name their
+    source. Every sentence carries a `[chN M:SS]` marker matching the header of the chunk it came
+    from, so the excerpt to check against is known without re-reading the rest.
+
+    This narrows what counts as support: a claim is now grounded by what it cites, not by anything
+    anywhere in the context. That is what a citation is supposed to mean, and a claim citing one
+    excerpt while being supported by another was previously indistinguishable from a correct one.
+
+    Falls back to the full context when the answer cites nothing, since there is then nothing to
+    narrow to and the citation-coverage check will fail the answer independently.
+    """
+    markers = {match.group(0) for match in CITATION.finditer(answer)}
+    if not markers:
+        return full
+    blocks = [
+        f"{header(chunk)} {chunk['text']}"
+        for chunk in context_chunks
+        if header(chunk) in markers
+    ]
+    return "\n\n".join(blocks) if blocks else full
+
+
 def check_grounding(llm: LLM, answer: str, context: str) -> tuple[list[str], int]:
     """Extractive grounding check: returns unsupported claims and the number examined.
 
@@ -173,8 +200,9 @@ def make_self_check(llm: LLM, enabled: bool | None = None):
         unsupported: list[str] = []
         examined = 0
         if not refusal:
+            full_context = state.get("assembled_context", "")
             unsupported, examined = check_grounding(
-                llm, answer, state.get("assembled_context", "")
+                llm, answer, cited_context(answer, context_chunks, full_context)
             )
 
         results = {

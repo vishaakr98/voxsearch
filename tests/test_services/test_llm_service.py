@@ -6,7 +6,9 @@ same string every node downstream sees, or verification would audit text the rea
 
 from types import SimpleNamespace
 
-from app.services.llm_service import OllamaLLM, streaming_to
+import pytest
+
+from app.services.llm_service import OllamaLLM, parse_keep_alive, streaming_to
 
 
 def message(content: str):
@@ -32,6 +34,25 @@ def build(chunks: list[str]) -> tuple[OllamaLLM, FakeClient]:
     client = FakeClient(chunks)
     llm._client = client
     return llm, client
+
+
+@pytest.mark.parametrize(
+    "value,expected", [("-1", -1), ("0", 0), ("300", 300), ("10m", "10m"), ("5s", "5s")]
+)
+def test_keep_alive_numbers_are_sent_as_numbers(value, expected):
+    """Ollama rejects the *whole request* with `missing unit in duration "-1"` if a bare number
+    arrives as a string, so getting this wrong fails every completion rather than just the
+    residency hint. Caught by running the service, not by the suite — hence this test."""
+    assert parse_keep_alive(value) == expected
+
+
+def test_keep_alive_is_sent_on_every_call():
+    llm, client = build(["x"])
+    llm.complete("q")
+    with streaming_to(lambda kind, text: None):
+        llm.complete("q")
+
+    assert all("keep_alive" in call for call in client.calls)
 
 
 def test_completion_is_not_streamed_unless_someone_is_watching():

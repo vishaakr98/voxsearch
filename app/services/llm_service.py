@@ -26,6 +26,19 @@ Schema = TypeVar("Schema", bound=BaseModel)
 _token_sink: ContextVar[Callable[[str, str], None] | None] = ContextVar("token_sink", default=None)
 
 
+def parse_keep_alive(value: str) -> int | str:
+    """Ollama takes either a number of seconds or a duration string like "10m".
+
+    A bare number has to be sent as a number: the string "-1" is neither, and Ollama rejects the
+    whole request with `time: missing unit in duration "-1"` — which fails every completion, not
+    just the residency hint attached to it.
+    """
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return value
+
+
 @contextmanager
 def streaming_to(sink: Callable[[str, str], None]) -> Iterator[None]:
     """Forwards generated tokens to `sink` for the duration of the block.
@@ -77,7 +90,7 @@ class OllamaLLM:
         self.host = host or settings.llm_host
         self.temperature = temperature if temperature is not None else settings.llm_temperature
         self.num_ctx = num_ctx or settings.llm_context_tokens
-        self.keep_alive = settings.llm_keep_alive
+        self.keep_alive = parse_keep_alive(settings.llm_keep_alive)
         self._client = ollama.Client(
             host=self.host, timeout=timeout or settings.llm_timeout_seconds
         )

@@ -12,6 +12,23 @@ FIXTURE = Path(__file__).resolve().parent.parent / "data" / "fixtures" / "kessel
 MODEL = "all-MiniLM-L6-v2"
 
 
+@pytest.fixture(autouse=True, scope="session")
+def never_trace_the_test_suite():
+    """The suite must not send anything to LangSmith, whatever this machine is configured to do.
+
+    `Settings` reads `.env`, and `create_app` hands those settings to `tracing.configure` — so a
+    developer with tracing enabled and a real key made the API tests upload their own traces.
+    Observed doing exactly that, against a live endpoint, before this existed.
+
+    An environment variable outranks `.env` in pydantic-settings, so setting it here is enough to
+    override the file for every test without any of them having to know.
+    """
+    import os
+
+    os.environ["VOXSEARCH_ENABLE_TRACING"] = "false"
+    yield
+
+
 @pytest.fixture(scope="session")
 def tokenizer():
     return AutoTokenizer.from_pretrained(f"sentence-transformers/{MODEL}")

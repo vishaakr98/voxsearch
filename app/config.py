@@ -21,9 +21,10 @@ class Settings(BaseSettings):
     embedding_device: str = "auto"
     embedding_batch_size: int = 64
 
-    # Model loading normally contacts Hugging Face to check the cache is current, which is the
-    # only network traffic the service makes. Set true once models are cached to load from disk
-    # only — required for a genuinely offline deployment, and faster to start.
+    # Model loading normally contacts Hugging Face to check the cache is current. With
+    # enable_tracing off, that is the only network traffic the service makes. Set true once models
+    # are cached to load from disk only — required for a genuinely offline deployment, and faster
+    # to start.
     offline_models: bool = False
 
     chunk_size_tokens: int = 254
@@ -112,6 +113,21 @@ class Settings(BaseSettings):
     enable_self_check: bool = True
     max_answer_retries: int = 2
     min_citation_coverage: float = 0.5
+
+    # Tracing to LangSmith. Off by default, and deliberately its own flag rather than deferring to
+    # LangSmith's own LANGSMITH_TRACING: the SDK is already importable here as a transitive
+    # dependency of langgraph, so that variable appearing in the environment alongside an API key
+    # would start shipping prompts and answers without a line of code changing. This flag is the
+    # decision about whether anything leaves the machine, and it is made here.
+    #
+    # Enabling it sends prompts, completions and request metadata to LangChain's servers. Prompts
+    # carry transcript excerpts, so that is the listener's audio in someone else's datacentre.
+    enable_tracing: bool = False
+    tracing_project: str = "voxsearch"
+    # Sends structure, timings and token counts while withholding prompt and completion text.
+    # Worth knowing this is redaction, not privacy: node names, graph shape, durations and token
+    # counts still leave the machine.
+    tracing_hide_io: bool = False
 
     data_dir: Path = PROJECT_ROOT / "data"
     faiss_store_dir: Path = PROJECT_ROOT / "faiss_store"

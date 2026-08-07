@@ -32,6 +32,7 @@ from app.graphs.states import new_query_state
 from app.nodes.generation.self_check import citations
 from app.services.ingestion import IngestionError, ingest_book
 from app.services.job_service import JobRecord
+from app.services import tracing
 from app.services.llm_service import streaming_to
 from app.services.metadata_service import BookRecord
 
@@ -340,12 +341,32 @@ def ask(services: Deps, request: AskRequest) -> AskResponse:
 
     started = time.perf_counter()
     try:
-        final = services.graph.invoke(state)
+        final = services.graph.invoke(state, config=graph_config(request, streamed=False))
     except KeyError:
         raise HTTPException(status_code=404, detail=f"no index for book {request.book_id!r}")
     elapsed = time.perf_counter() - started
 
     return build_ask_response(final, elapsed)
+
+
+def graph_config(request: AskRequest, streamed: bool) -> dict:
+    """Names the run and tags it with what the question was asked about.
+
+    Without this every trace is called "LangGraph" and carries only the state diff, which makes a
+    library of them impossible to tell apart. The query text is deliberately not duplicated here —
+    it is already the graph's input, and repeating it would send it twice.
+    """
+    return {
+        "run_name": f"ask:{request.book_id}",
+        "metadata": {
+            "book_id": request.book_id,
+            "until_chapter": request.until_chapter,
+            "until_time_seconds": request.until_time_seconds,
+            "session_id": request.session_id,
+            "user_email": request.user_email,
+            "streamed": streamed,
+        },
+    }
 
 
 def build_ask_response(final: dict, elapsed: float) -> AskResponse:
@@ -402,13 +423,23 @@ def ask_stream(services: Deps, request: AskRequest) -> StreamingResponse:
     )
     events: "queue.Queue[tuple[str, object] | None]" = queue.Queue()
 
+    # Captured before the thread starts, while still on the request's context.
+    parent_run = tracing.current_run_tree()
+
     def run() -> None:
         # The sink is context-local, so it has to be installed in the thread that runs the graph.
+        # Tracing context is context-local for the same reason and needs the same treatment: skip
+        # this and streamed questions produce traces detached from their request, while blocking
+        # ones look perfectly fine.
         started = time.perf_counter()
         try:
-            with streaming_to(lambda kind, text: events.put((kind, text))):
+            with tracing.continued_from(parent_run), streaming_to(
+                lambda kind, text: events.put((kind, text))
+            ):
                 final: dict = {}
-                for update in services.graph.stream(state, stream_mode="updates"):
+                for update in services.graph.stream(
+                    state, stream_mode="updates", config=graph_config(request, streamed=True)
+                ):
                     for node, payload in update.items():
                         final.update(payload or {})
                         events.put(("stage", node))

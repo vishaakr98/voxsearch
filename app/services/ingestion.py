@@ -13,6 +13,7 @@ from app.nodes.chunking.chunk import Chunk, Chunker, Segment
 from app.nodes.embedding.embed import Embedder
 from app.nodes.transcription.transcribe import WhisperTranscriber
 from app.nodes.transcription.validate import QualityReport, assess
+from app.services import tracing
 from app.services.faiss_service import BookIndex, build_index, save_index
 from app.services.metadata_service import MetadataStore
 
@@ -61,27 +62,41 @@ def ingest_book(
     chapters = detect_chapters(paths)
     warnings: list[str] = []
 
-    parts, transcription_warnings = _transcribe_all(paths, chapters, transcriber, report)
-    warnings.extend(transcription_warnings)
+    # Traced as one run per book with a span per stage. No model calls here, but the stage that
+    # dominates the wall clock is transcription and its throughput varies with how hard the
+    # machine has been working — which a trace shows per ingestion, where the benchmark harness
+    # only shows it on demand.
+    with tracing.span(
+        f"ingest:{book_id}",
+        files=len(paths),
+        batch_size=getattr(transcriber, "batch_size", 0),
+        transcription_model=getattr(transcriber, "transcript_model", ""),
+    ):
+        with tracing.span("transcribe", files=len(paths)):
+            parts, transcription_warnings = _transcribe_all(paths, chapters, transcriber, report)
+        warnings.extend(transcription_warnings)
 
-    report("validating", f"{len(warnings)} warning(s)")
-    segments = assemble_book(parts)
-    if not segments:
-        # Every file produced nothing, so there is no transcript to index. Failing loudly beats
-        # storing an empty book that answers every question with "not mentioned".
-        raise IngestionError("transcription produced no speech in any file")
+        report("validating", f"{len(warnings)} warning(s)")
+        segments = assemble_book(parts)
+        if not segments:
+            # Every file produced nothing, so there is no transcript to index. Failing loudly beats
+            # storing an empty book that answers every question with "not mentioned".
+            raise IngestionError("transcription produced no speech in any file")
 
-    report("chunking", f"{len(segments)} segments")
-    chunks = _chunk(segments, embedder)
-    if not chunks:
-        raise IngestionError("chunking produced no chunks")
+        report("chunking", f"{len(segments)} segments")
+        with tracing.span("chunk", segments=len(segments)):
+            chunks = _chunk(segments, embedder)
+        if not chunks:
+            raise IngestionError("chunking produced no chunks")
 
-    report("embedding", f"{len(chunks)} chunks")
-    vectors = embedder.encode_chunks(chunks)
+        report("embedding", f"{len(chunks)} chunks")
+        with tracing.span("embed", chunks=len(chunks), model=embedder.model_name):
+            vectors = embedder.encode_chunks(chunks)
 
-    report("indexing", f"{len(chunks)} vectors")
-    index = build_index(chunks, vectors, embedder.model_name)
-    save_index(index, index_dir / book_id)
+        report("indexing", f"{len(chunks)} vectors")
+        with tracing.span("index", vectors=len(chunks)):
+            index = build_index(chunks, vectors, embedder.model_name)
+            save_index(index, index_dir / book_id)
 
     transcription_model = parts[0].transcript.model
     metadata.upsert_book(

@@ -11,6 +11,7 @@ import ollama
 from pydantic import BaseModel, ValidationError
 
 from app.config import get_settings
+from app.services import tracing
 
 logger = logging.getLogger(__name__)
 
@@ -142,17 +143,24 @@ class OllamaLLM:
         sink = _token_sink.get()
         if sink is not None:
             return self._complete_streaming(prompt, system, sink)
-        try:
-            response = self._client.chat(
-                model=self.model,
-                messages=self._messages(prompt, system),
-                options=self._options(),
-                keep_alive=self.keep_alive,
-            )
-        except Exception as error:
-            logger.warning("ollama completion failed: %s", error)
-            return ""
-        return (response.message.content or "").strip()
+        messages = self._messages(prompt, system)
+        with tracing.llm_span("generate", self.model, messages, **self._options()) as call:
+            try:
+                response = self._client.chat(
+                    model=self.model,
+                    messages=messages,
+                    options=self._options(),
+                    keep_alive=self.keep_alive,
+                )
+            except Exception as error:
+                logger.warning("ollama completion failed: %s", error)
+                return ""
+            # The response is kept rather than reduced to its text immediately: the token counts
+            # and the prefill/decode split live on it, and they are the whole point of tracing a
+            # model call.
+            text = (response.message.content or "").strip()
+            call.record(text, response)
+            return text
 
     def _complete_streaming(self, prompt: str, system: str, sink) -> str:
         """Same completion, forwarded token by token as it arrives.
@@ -161,23 +169,32 @@ class OllamaLLM:
         including the self-check that may reject it — is unaffected by whether anyone was watching.
         """
         parts: list[str] = []
-        try:
-            sink("start", "")
-            for chunk in self._client.chat(
-                model=self.model,
-                messages=self._messages(prompt, system),
-                options=self._options(),
-                keep_alive=self.keep_alive,
-                stream=True,
-            ):
-                piece = chunk.message.content or ""
-                if piece:
-                    parts.append(piece)
-                    sink("token", piece)
-        except Exception as error:
-            logger.warning("ollama streaming completion failed: %s", error)
-            return "".join(parts).strip()
-        return "".join(parts).strip()
+        messages = self._messages(prompt, system)
+        with tracing.llm_span(
+            "generate", self.model, messages, streamed=True, **self._options()
+        ) as call:
+            final = None
+            try:
+                sink("start", "")
+                for chunk in self._client.chat(
+                    model=self.model,
+                    messages=messages,
+                    options=self._options(),
+                    keep_alive=self.keep_alive,
+                    stream=True,
+                ):
+                    piece = chunk.message.content or ""
+                    if piece:
+                        parts.append(piece)
+                        sink("token", piece)
+                    # Counts arrive only on the closing chunk, so the last one seen is the one
+                    # carrying them.
+                    final = chunk
+            except Exception as error:
+                logger.warning("ollama streaming completion failed: %s", error)
+            text = "".join(parts).strip()
+            call.record(text, final)
+            return text
 
     def structured(self, prompt: str, schema: type[Schema], system: str = "") -> Schema | None:
         """Constrains decoding to the schema, then validates and retries once.
@@ -187,26 +204,40 @@ class OllamaLLM:
         the real gate; the retry exists because a second sample often succeeds where the
         first drifted.
         """
+        messages = self._messages(prompt, system)
         for attempt in (1, 2):
-            try:
-                response = self._client.chat(
-                    model=self.model,
-                    messages=self._messages(prompt, system),
-                    format=schema.model_json_schema(),
-                    options=self._options(),
-                    keep_alive=self.keep_alive,
-                )
-                return schema.model_validate_json(response.message.content or "")
-            except (ValidationError, json.JSONDecodeError) as error:
-                logger.warning(
-                    "structured output invalid (attempt %d/2) for %s: %s",
-                    attempt,
-                    schema.__name__,
-                    error,
-                )
-            except Exception as error:
-                logger.warning("ollama structured call failed: %s", error)
-                return None
+            # One span per attempt, so a retry is visible as a retry rather than as a single slow
+            # call — the second sample is a real cost and hiding it inside the first would make
+            # the schema look cheaper than it is.
+            with tracing.llm_span(
+                schema.__name__,
+                self.model,
+                messages,
+                schema=schema.__name__,
+                attempt=attempt,
+                **self._options(),
+            ) as call:
+                try:
+                    response = self._client.chat(
+                        model=self.model,
+                        messages=messages,
+                        format=schema.model_json_schema(),
+                        options=self._options(),
+                        keep_alive=self.keep_alive,
+                    )
+                    content = response.message.content or ""
+                    call.record(content, response)
+                    return schema.model_validate_json(content)
+                except (ValidationError, json.JSONDecodeError) as error:
+                    logger.warning(
+                        "structured output invalid (attempt %d/2) for %s: %s",
+                        attempt,
+                        schema.__name__,
+                        error,
+                    )
+                except Exception as error:
+                    logger.warning("ollama structured call failed: %s", error)
+                    return None
         return None
 
     def _messages(self, prompt: str, system: str) -> list[dict[str, str]]:

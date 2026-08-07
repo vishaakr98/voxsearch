@@ -4,10 +4,15 @@ Agentic RAG engine for audio content. Give it audio files and it transcribes, in
 answers natural-language questions about them, with citations back to the exact chapter and
 timestamp.
 
-Runs entirely locally — no cloud services, no API keys, no per-query cost. Transcription,
-embedding, and generation all happen on your machine, so no audio or question ever leaves it. The
-one exception is model loading, which contacts Hugging Face to revalidate its cache; set
-`VOXSEARCH_OFFLINE_MODELS=true` once models are cached to load from disk only.
+Runs locally by default — no cloud services, no API keys, no per-query cost. Transcription,
+embedding, and generation all happen on your machine, so out of the box no audio or question ever
+leaves it. Two things can send data off the machine, both under your control:
+
+- **Model loading** contacts Hugging Face to revalidate its cache. Set
+  `VOXSEARCH_OFFLINE_MODELS=true` once models are cached to load from disk only.
+- **Tracing**, if you turn it on. `VOXSEARCH_ENABLE_TRACING=true` sends prompts, answers and
+  request metadata to LangSmith — and prompts contain transcript excerpts, so that is the
+  listener's audio leaving the machine. Off by default; see [Tracing](#tracing).
 
 **Work in progress.** The pipeline works end to end: upload audio in the browser, watch it
 transcribe, ask questions, and play back the passages an answer cites. The Docker setup is written
@@ -368,6 +373,41 @@ a score without its chance level is uninterpretable once the context is gone.
 
 Tracking is optional — if MLflow is missing or its server is unreachable, the evaluation still runs
 and warns.
+
+## Tracing
+
+Off by default. Turned on, every question becomes one trace: the graph nodes it passed through,
+each model call with its prompt and answer, token counts, and the split between time spent reading
+the prompt and time spent writing the reply.
+
+```bash
+export LANGSMITH_API_KEY=ls__...
+VOXSEARCH_ENABLE_TRACING=true scripts/start.sh api
+```
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `VOXSEARCH_ENABLE_TRACING` | `false` | The decision about whether anything leaves the machine |
+| `VOXSEARCH_TRACING_PROJECT` | `voxsearch` | LangSmith project name |
+| `VOXSEARCH_TRACING_HIDE_IO` | `false` | Send structure, timings and token counts, withhold prompt and answer text |
+| `LANGSMITH_API_KEY` | — | Required. Not `VOXSEARCH_`-prefixed: it is LangSmith's own name |
+
+**What this costs you in privacy.** Prompts carry transcript excerpts, so enabling this uploads
+your listeners' audio content, their questions, the generated answers, and `user_email` to
+LangChain's servers. `VOXSEARCH_TRACING_HIDE_IO=true` withholds the text while still sending node
+names, graph shape, durations and token counts — redaction, not local operation.
+
+**What is free and what is not.** The `langsmith` SDK is free and already a dependency. The hosted
+service has a free tier of one seat and 5,000 traces a month. Self-hosting LangSmith is an
+Enterprise add-on requiring a sales-issued licence key and a Kubernetes cluster, and the default
+install still calls home to verify that licence — it is not a `docker compose up`.
+
+If you want the same visibility without the egress, the instrumentation is deliberately backend-agnostic:
+MLflow's tracing is already installed here and runs against the local server on port 5001, and the
+LangSmith SDK itself can export over OTLP to a local collector with `LANGSMITH_TRACING_MODE=otel`.
+
+Tracing never costs you an answer. An unreachable endpoint or a rejected key produces a warning and
+the query is served regardless — verified by pointing it at a closed port.
 
 ## Containers
 

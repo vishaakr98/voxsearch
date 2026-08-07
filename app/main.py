@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from app.api.deps import Services
 from app.api.routes import router
 from app.config import Settings
+from app.services import tracing
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
@@ -35,6 +36,10 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         services = prebuilt or Services.create(settings)
         app.state.services = services
 
+        # Decided here, once, from settings — the SDK would otherwise take its cue from whatever
+        # LANGSMITH_TRACING happens to be in the environment.
+        tracing.configure(services.settings)
+
         # Background ingestion runs in this process, so a restart kills any job mid-flight and
         # leaves its row claiming to be running. Nothing is executing them now, so they failed.
         orphaned = services.jobs.fail_orphaned()
@@ -55,6 +60,10 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
             services.metadata.count_books(),
         )
         yield
+        # Traces are uploaded from a background thread in batches. A server that exits without
+        # draining them simply loses whatever was queued, which is a reported failure mode rather
+        # than a theoretical one (langsmith-sdk#457).
+        tracing.flush()
         app.state.services = None
 
     app = FastAPI(

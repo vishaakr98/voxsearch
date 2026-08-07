@@ -380,10 +380,23 @@ Off by default. Turned on, every question becomes one trace: the graph nodes it 
 each model call with its prompt and answer, token counts, and the split between time spent reading
 the prompt and time spent writing the reply.
 
+Get a key from [smith.langchain.com](https://smith.langchain.com) → Settings → API keys, then put
+it in `.env` alongside the other settings:
+
 ```bash
-export LANGSMITH_API_KEY=ls__...
-VOXSEARCH_ENABLE_TRACING=true scripts/start.sh api
+# .env
+VOXSEARCH_ENABLE_TRACING=true
+LANGSMITH_API_KEY=lsv2_pt_...
 ```
+
+Or pass it for one run, without a file:
+
+```bash
+LANGSMITH_API_KEY=lsv2_pt_... VOXSEARCH_ENABLE_TRACING=true scripts/start.sh api
+```
+
+Either way the API logs `tracing enabled:` at startup, and warns instead if the key is missing —
+it will not run silently pretending to trace. `.env` is gitignored; do not commit a key.
 
 | Variable | Default | Purpose |
 |---|---|---|

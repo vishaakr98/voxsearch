@@ -42,14 +42,22 @@ def configure(settings: Settings | None = None) -> bool:
             os.environ.pop(name, None)
         return False
 
-    if not os.environ.get("LANGSMITH_API_KEY") and not os.environ.get("LANGCHAIN_API_KEY"):
+    # Accepted from settings as well as the environment, so the key can live in .env beside
+    # everything else. The SDK only reads the environment, so a key found in settings is published
+    # there rather than left where nothing will look for it.
+    key = settings.langsmith_api_key or os.environ.get("LANGSMITH_API_KEY") or os.environ.get(
+        "LANGCHAIN_API_KEY"
+    )
+    if not key:
         logger.warning(
-            "enable_tracing is on but no LANGSMITH_API_KEY is set; traces will not be recorded"
+            "enable_tracing is on but no LANGSMITH_API_KEY is set — in the environment or in "
+            ".env — so nothing will be traced"
         )
         for name in _TRACING_VARS:
             os.environ.pop(name, None)
         return False
 
+    os.environ["LANGSMITH_API_KEY"] = key
     os.environ["LANGSMITH_TRACING"] = "true"
     os.environ.setdefault("LANGSMITH_PROJECT", settings.tracing_project)
     if settings.tracing_hide_io:

@@ -47,6 +47,22 @@ def test_enabling_without_a_key_does_not_pretend_to_trace(monkeypatch):
     assert tracing.is_enabled() is False
 
 
+def test_the_key_can_come_from_settings_rather_than_the_environment():
+    """`.env` is where the other settings live, so it is where a reader will put this one. But
+    pydantic-settings parses that file for this class without ever putting what it finds into the
+    environment — which is the only place the SDK looks — so a key written there reached nobody."""
+    import os
+
+    settings = Settings(enable_tracing=True, langsmith_api_key="ls__from_settings")
+    assert tracing.configure(settings) is True
+    assert os.environ["LANGSMITH_API_KEY"] == "ls__from_settings"
+
+
+def test_an_environment_key_still_works_without_one_in_settings(monkeypatch):
+    monkeypatch.setenv("LANGSMITH_API_KEY", "ls__from_env")
+    assert tracing.configure(Settings(enable_tracing=True)) is True
+
+
 def test_enabling_with_a_key_sets_the_sdk_switches(monkeypatch):
     import os
 

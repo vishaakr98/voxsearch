@@ -2,6 +2,7 @@ import os
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -15,7 +16,11 @@ _THREADS_PER_FILE = max(1, _CORES // _PARALLEL_FILES)
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_prefix="VOXSEARCH_", extra="ignore")
+    # populate_by_name lets an aliased field still be set by its own name, which keeps
+    # Settings(langsmith_api_key=...) working in tests alongside the LANGSMITH_API_KEY alias.
+    model_config = SettingsConfigDict(
+        env_file=".env", env_prefix="VOXSEARCH_", extra="ignore", populate_by_name=True
+    )
 
     embedding_model: str = "all-MiniLM-L6-v2"
     embedding_device: str = "auto"
@@ -124,6 +129,12 @@ class Settings(BaseSettings):
     # carry transcript excerpts, so that is the listener's audio in someone else's datacentre.
     enable_tracing: bool = False
     tracing_project: str = "voxsearch"
+    # Aliased so it is read as LANGSMITH_API_KEY rather than VOXSEARCH_LANGSMITH_API_KEY: that is
+    # the name LangSmith's own tooling uses, and prefixing it would mean holding the same secret
+    # under two names. The alias also means it can live in .env beside the other settings —
+    # without it, a key written there is read by nobody, since pydantic-settings parses .env for
+    # this class but never puts what it finds into the environment where the SDK looks.
+    langsmith_api_key: str = Field(default="", validation_alias="LANGSMITH_API_KEY")
     # Sends structure, timings and token counts while withholding prompt and completion text.
     # Worth knowing this is redaction, not privacy: node names, graph shape, durations and token
     # counts still leave the machine.

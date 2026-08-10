@@ -117,8 +117,9 @@ class Settings(BaseSettings):
     # multiplies llm_timeout_seconds: 120s x 3 attempts is a six-minute worst case inside a
     # synchronous /qa/ask, which is why .env.example suggests lowering the timeout.
     openai_max_retries: int = 2
-    # Some newer models reject an explicit temperature. False omits the field rather than sending a
-    # value the model will refuse.
+    # Newer models reject an explicit temperature and allow only their default. That does not need
+    # configuring: the 400 is recognised and the field dropped for that model from then on. This
+    # switch is the blunt version — false never sends one, to any model.
     openai_send_temperature: bool = True
     # Budget for the one-off startup verification only, with retries disabled. Kept short because
     # scripts/lib.sh gives the API 120s to become ready, and a warm probe against a black-holed

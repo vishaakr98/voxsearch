@@ -380,6 +380,87 @@ def test_temperature_can_be_omitted_for_models_that_reject_it():
         module.get_settings = original
 
 
+class RejectsTemperature(FakeOpenAI):
+    """Reproduces gpt-5-mini: a 400 for any call carrying an explicit temperature.
+
+    Written as a behaving fake rather than a one-shot error so the production retry is exercised
+    for real — a client that raised once and then accepted anything would pass even if the retry
+    still sent the temperature.
+    """
+
+    def create(self, **kwargs):
+        if "temperature" in kwargs:
+            self.calls.append(kwargs)
+            raise Status400("Unsupported value: 'temperature' does not support 0.0 with this model")
+        return super().create(**kwargs)
+
+
+class Status400(Exception):
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.status_code = 400
+
+
+def test_a_model_rejecting_temperature_is_retried_without_it():
+    """The 400 arrives before any generation, so the retry is free — and without it every answer
+    from such a model would come back empty. Found live: gpt-5-mini only accepts its default."""
+    client = RejectsTemperature(replies=[reply("ok")])
+    llm = OpenAILLM(client=client, api_key="sk-test")
+
+    assert llm.complete("q") == "ok"
+    assert "temperature" in client.calls[0], "the first attempt still tries it"
+    assert "temperature" not in client.calls[1]
+
+
+def test_the_rejection_is_learned_once_not_paid_for_every_call():
+    client = RejectsTemperature(replies=[reply("one"), reply("two")])
+    llm = OpenAILLM(client=client, api_key="sk-test")
+
+    llm.complete("q")
+    llm.complete("q")
+    assert len(client.calls) == 3, "one rejected attempt, then two clean calls"
+
+
+def test_only_the_refusing_model_loses_its_temperature():
+    """The judging stages are pinned to 0 for determinism, which the evaluation sweep depends on.
+    A global flag would have unpinned them just because the answer model objected."""
+
+    class OnlyAnswerModelRefuses(FakeOpenAI):
+        def create(self, **kwargs):
+            if "temperature" in kwargs and kwargs["model"] == "picky":
+                self.calls.append(kwargs)
+                raise Status400("temperature is not supported with this model")
+            return super().create(**kwargs)
+
+    client = OnlyAnswerModelRefuses(replies=[reply("ok"), reply('{"query": "x"}')])
+    llm = OpenAILLM(model="picky", judge_model="agreeable", client=client, api_key="sk-test")
+
+    llm.complete("q")
+    llm.structured("q", RewrittenQuery)
+    assert "temperature" not in client.calls[1], "answer model learned the rejection"
+    assert client.calls[2]["temperature"] == 0.0, "judge model keeps it"
+
+
+def test_an_unrelated_400_is_not_retried():
+    """Otherwise every bad request would be sent twice, and the second failure would be reported."""
+    client = FakeOpenAI(error=Status400("messages: too many tokens"))
+    llm = OpenAILLM(client=client, api_key="sk-test")
+
+    assert llm.complete("q") == ""
+    assert len(client.calls) == 1
+
+
+def test_a_streamed_answer_also_survives_a_temperature_rejection():
+    """The streaming path builds its request separately, so it needs its own guarantee."""
+    client = RejectsTemperature(chunks=[delta("hello "), delta("there"), usage_chunk()])
+    llm = OpenAILLM(client=client, api_key="sk-test")
+
+    seen: list[tuple[str, str]] = []
+    with streaming_to(lambda kind, text: seen.append((kind, text))):
+        assert llm.complete("q") == "hello there"
+    assert [kind for kind, _ in seen] == ["start", "token", "token"]
+
+
 def test_blocking_calls_send_only_what_is_expected():
     """Mirror of the Ollama guarantee: instrumentation must not change the wire payload."""
     llm, client = build(replies=[reply("ok")])

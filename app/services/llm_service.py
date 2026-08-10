@@ -327,6 +327,16 @@ class OllamaLLM:
 _FATAL_STATUSES = (401, 403, 404)
 
 
+def _rejects_temperature(error: Exception) -> bool:
+    """True for the 400 a model raises when it only supports its default temperature.
+
+    Matched on the message because the API reports it as a generic `invalid_request_error`; the
+    `param` field carries "temperature" but is not exposed uniformly across SDK error types. The
+    status is checked first so an unrelated 400 cannot be read as this one.
+    """
+    return getattr(error, "status_code", None) == 400 and "temperature" in str(error).lower()
+
+
 class OpenAILLM:
     """OpenAI client, holding the same never-raise contract as OllamaLLM.
 
@@ -357,6 +367,9 @@ class OpenAILLM:
         self._api_key = api_key if api_key is not None else settings.openai_api_key
         self._send_temperature = settings.openai_send_temperature
         self._probe_timeout = settings.openai_probe_timeout_seconds
+        # Models that answered a temperature with a 400. Learned rather than configured, and held
+        # per model so the answer model refusing does not unpin the judging model from 0.
+        self._no_temperature: set[str] = set()
         # Set once a fatal status is seen, so /health stops claiming to work and the remaining
         # stages of the same question stop paying for calls that cannot succeed.
         self._known_bad = False
@@ -422,12 +435,10 @@ class OpenAILLM:
             return self._complete_streaming(prompt, system, sink)
         messages = self._messages(prompt, system)
         with tracing.llm_span(
-            "generate", self.model, messages, provider="openai", **self._options()
+            "generate", self.model, messages, provider="openai", **self._options(self.model)
         ) as call:
             try:
-                response = self._client.chat.completions.create(
-                    model=self.model, messages=messages, **self._options()
-                )
+                response = self._create(self.model, messages=messages)
             except Exception as error:
                 self._note_failure(error)
                 logger.warning("openai completion failed: %s", error)
@@ -445,19 +456,23 @@ class OpenAILLM:
         parts: list[str] = []
         messages = self._messages(prompt, system)
         with tracing.llm_span(
-            "generate", self.model, messages, provider="openai", streamed=True, **self._options()
+            "generate",
+            self.model,
+            messages,
+            provider="openai",
+            streamed=True,
+            **self._options(self.model),
         ) as call:
             final = None
             try:
                 sink("start", "")
-                stream = self._client.chat.completions.create(
-                    model=self.model,
+                stream = self._create(
+                    self.model,
                     messages=messages,
                     stream=True,
                     # Without this a streamed answer reports no tokens at all, which would make
                     # every streamed question invisible in the cost figures.
                     stream_options={"include_usage": True},
-                    **self._options(),
                 )
                 for chunk in stream:
                     # The usage chunk arrives last and carries an *empty* choices list, so
@@ -504,14 +519,13 @@ class OpenAILLM:
                 provider="openai",
                 schema=schema.__name__,
                 attempt=attempt,
-                **self._options(),
+                **self._options(self.judge_model),
             ) as call:
                 try:
-                    response = self._client.chat.completions.create(
-                        model=self.judge_model,
+                    response = self._create(
+                        self.judge_model,
                         messages=messages,
                         response_format=response_format,
-                        **self._options(),
                     )
                 except Exception as error:
                     self._note_failure(error)
@@ -577,10 +591,37 @@ class OpenAILLM:
         messages = [{"role": "system", "content": system}] if system else []
         return messages + [{"role": "user", "content": prompt}]
 
-    def _options(self) -> dict:
+    def _options(self, model: str) -> dict:
         """No num_ctx or keep_alive equivalent: the context window is the model's own, and nothing
-        is held resident for us. temperature is omitted entirely when the model rejects it."""
-        return {"temperature": self.temperature} if self._send_temperature else {}
+        is held resident for us.
+
+        Per model, not per client: `openai_send_temperature=false` disables it everywhere, but a
+        single model having rejected it only omits it for that model.
+        """
+        if not self._send_temperature or model in self._no_temperature:
+            return {}
+        return {"temperature": self.temperature}
+
+    def _create(self, model: str, **kwargs):
+        """One request, retried without temperature if that is what the model objected to.
+
+        Which models accept an explicit temperature is not knowable in advance and changes as models
+        are released, so it is learned from the first rejection instead of having to be configured
+        correctly up front. The rejection is a 400 raised before any generation, so the retry costs
+        nothing, and it happens once per model per process rather than once per call.
+        """
+        try:
+            return self._client.chat.completions.create(
+                model=model, **kwargs, **self._options(model)
+            )
+        except Exception as error:
+            if model in self._no_temperature or not _rejects_temperature(error):
+                raise
+            logger.info("%s rejects an explicit temperature; omitting it for this model", model)
+            self._no_temperature.add(model)
+            return self._client.chat.completions.create(
+                model=model, **kwargs, **self._options(model)
+            )
 
 
 class NullLLM:

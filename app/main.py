@@ -53,9 +53,12 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
 
         llm_available = services.llm.available()
         logger.info(
-            "ready: embeddings=%s llm=%s(%s) books=%d",
+            "ready: embeddings=%s llm=%s/%s(%s) books=%d",
             services.embedder.model_name,
-            services.settings.llm_model,
+            services.settings.llm_provider,
+            # The model the configured provider would use, not settings.llm_model — which is
+            # Ollama's and would report llama3 while OpenAI answered every question.
+            services.settings.llm_model_in_use or "-",
             "available" if llm_available else "unavailable",
             services.metadata.count_books(),
         )

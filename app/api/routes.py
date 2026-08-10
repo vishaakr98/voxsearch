@@ -82,7 +82,7 @@ def health(services: Deps) -> HealthResponse:
     return HealthResponse(
         status="ok",
         embedding_model=services.embedder.model_name,
-        llm_model=services.settings.llm_model,
+        llm_model=services.settings.llm_model_in_use,
         llm_available=services.llm.available(),
         transcription_model=services.settings.whisper_model,
         books=services.metadata.count_books(),

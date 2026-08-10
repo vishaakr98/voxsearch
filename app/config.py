@@ -1,6 +1,7 @@
 import os
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -89,32 +90,85 @@ class Settings(BaseSettings):
     repetition_ngram: int = 5
     max_ngram_repeats: int = 3
 
+    # Which backend answers questions. Explicit rather than inferred from whether a key happens to
+    # be present, for the same reason enable_tracing is explicit: a key set for another project must
+    # not silently start billing this one and shipping transcript excerpts. "none" is not
+    # decoration — it is how the test suite, CI and a demo laptop say "no model, return passages"
+    # without having to unset a key.
+    llm_provider: Literal["openai", "ollama", "none"] = "openai"
+
+    # ---------------------------------------------------------------- openai
+    # Aliased so it is read as OPENAI_API_KEY, the name the SDK and every other tool already use;
+    # prefixing would mean holding one secret under two names. Same reasoning as langsmith_api_key
+    # below, and the alias is what lets the key live in .env at all.
+    openai_api_key: str = Field(default="", validation_alias="OPENAI_API_KEY")
+    # Two models, split along the LLM Protocol's own seam: complete() writes the answer and has
+    # exactly one caller, structured() does the four judging stages. Prose gets the stronger model;
+    # labelling a chunk and copying a supporting sentence do not need it.
+    #
+    # Confirm both against the current model list before trusting them — they are a starting point,
+    # not a recommendation, and warm() will report a wrong id as a startup warning.
+    openai_model: str = "gpt-4o"
+    openai_judge_model: str = "gpt-4o-mini"
+    # Empty means the SDK's own default. Exists so Azure and proxy deployments do not have to
+    # borrow llm_host, which means something else entirely.
+    openai_base_url: str = ""
+    # Explicit so 429 and 5xx behaviour is a decision rather than whatever the SDK ships. Note this
+    # multiplies llm_timeout_seconds: 120s x 3 attempts is a six-minute worst case inside a
+    # synchronous /qa/ask, which is why .env.example suggests lowering the timeout.
+    openai_max_retries: int = 2
+    # Some newer models reject an explicit temperature. False omits the field rather than sending a
+    # value the model will refuse.
+    openai_send_temperature: bool = True
+    # Budget for the one-off startup verification only, with retries disabled. Kept short because
+    # scripts/lib.sh gives the API 120s to become ready, and a warm probe against a black-holed
+    # network would otherwise blow that and have start.sh replace a healthy process.
+    openai_probe_timeout_seconds: float = 10.0
+
+    # ---------------------------------------------------------------- ollama
+    # Ollama only. Ignored when llm_provider is openai.
     llm_model: str = "llama3"
     llm_host: str = "http://localhost:11434"
+    # Provider-neutral: both backends read these.
     llm_temperature: float = 0.0
     llm_timeout_seconds: float = 120.0
+    # The prompt budget for **every** provider, not an Ollama setting despite the name. Context
+    # assembly trims to llm_context_tokens - llm_answer_reserve_tokens; Ollama additionally sends it
+    # as num_ctx. Renaming it would silently move the budget for both backends.
+    #
+    # Left at 8192 deliberately. It is now also a spend cap: raising it to a 128k window would let
+    # generation and self-check send an order of magnitude more paid tokens per question, and would
+    # change the behaviour of a pipeline whose measurements were all taken here.
     llm_context_tokens: int = 8192
-    # How long Ollama keeps the model resident between questions. Its default is five minutes,
-    # after which a reader returning from a coffee pays a ~10s reload before the first token. -1
-    # keeps it loaded; set a duration like "10m" to give the memory back on a shared machine.
+    # Ollama only. How long it keeps the model resident between questions. Its default is five
+    # minutes, after which a reader returning from a coffee pays a ~10s reload before the first
+    # token. -1 keeps it loaded; set a duration like "10m" to give the memory back on a shared
+    # machine. Meaningless for a hosted API, which holds nothing for us.
     llm_keep_alive: str = "-1"
-    # How long an availability answer is reused. /health is polled once a second by the readiness
-    # probe and twice per Streamlit rerun, and each real probe is a round trip to Ollama.
+    # Ollama only. How long an availability answer is reused, because each real probe is a round
+    # trip and /health is polled once a second by the readiness probe and twice per Streamlit
+    # rerun. The OpenAI provider answers availability from key presence and needs no cache.
     llm_availability_ttl_seconds: float = 10.0
     llm_answer_reserve_tokens: int = 800
 
-    # Off by default: ablation on the Kessel fixture measured hit@1 0.75 -> 0.50 and
-    # MRR 0.88 -> 0.61 with llama3 8B, at +14.4s per query. Re-enable to re-measure with a
-    # different judge model or a larger corpus.
-    enable_reranking: bool = False
+    # On with a hosted provider. Ablation on the Kessel fixture measured this as *harmful* with
+    # llama3 8B — hit@1 0.75 -> 0.50, MRR 0.88 -> 0.61, at +14.4s per query — because an 8B model
+    # labelled a chunk with 0.126 cosine similarity as directly answering the question. A frontier
+    # judge is the thing that failure was waiting for.
+    #
+    # Not yet re-measured: run `evaluation.sweep --ablate-rerank` against a real book. If hit@1 is
+    # still lower with this on, turn it back off. The reason it was ever off was measurement.
+    enable_reranking: bool = True
     relevance_threshold: float = 0.4
     relevance_batch_size: int = 12
     min_relevant_chunks: int = 2
     max_requeries: int = 2
     requery_top_k_increment: int = 5
 
-    # Off until it beats the rule-based classifier, which scores 0.92 on the eval set for free.
-    enable_llm_query_analysis: bool = False
+    # On with a hosted provider. Tied the rule-based classifier exactly (0.92 each, same single
+    # miss) at +3.2s with llama3 — but those regexes were written after seeing the fixture, so the
+    # comparison was biased toward them. Worth re-running on phrasing they were not written against.
+    enable_llm_query_analysis: bool = True
     enable_self_check: bool = True
     max_answer_retries: int = 2
     min_citation_coverage: float = 0.5
@@ -158,6 +212,20 @@ class Settings(BaseSettings):
     @property
     def chunk_overlap_tokens(self) -> int:
         return int(self.chunk_size_tokens * self.chunk_overlap_ratio)
+
+    @property
+    def llm_model_in_use(self) -> str:
+        """The model /health and the startup log should name.
+
+        Reported from settings rather than from the client so it still names the model that *would*
+        be used when the provider is unusable — which is what the Ollama path already does with
+        "llama3, unavailable" — and so NullLLM, which has no model, needs no special case.
+        """
+        if self.llm_provider == "openai":
+            return self.openai_model
+        if self.llm_provider == "ollama":
+            return self.llm_model
+        return ""
 
 
 @lru_cache

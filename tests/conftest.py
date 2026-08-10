@@ -13,19 +13,29 @@ MODEL = "all-MiniLM-L6-v2"
 
 
 @pytest.fixture(autouse=True, scope="session")
-def never_trace_the_test_suite():
-    """The suite must not send anything to LangSmith, whatever this machine is configured to do.
+def never_call_anyone_from_the_test_suite():
+    """The suite must not send anything to LangSmith or OpenAI, whatever this machine is configured
+    to do.
 
     `Settings` reads `.env`, and `create_app` hands those settings to `tracing.configure` — so a
     developer with tracing enabled and a real key made the API tests upload their own traces.
     Observed doing exactly that, against a live endpoint, before this existed.
 
+    The same hazard now has a bill attached. `get_llm()` is reachable from `Services.create()` and
+    from `evaluation/sweep.py`, and reads the same `.env`, so a real `OPENAI_API_KEY` would make the
+    suite spend money. Pinning the provider to "none" is what that setting exists for; the key is
+    cleared as well so nothing can infer a provider from its presence.
+
     An environment variable outranks `.env` in pydantic-settings, so setting it here is enough to
-    override the file for every test without any of them having to know.
+    override the file for every test without any of them having to know. Note `get_settings()` is
+    lru_cached, so this covers everything constructed after first test setup — which has always
+    been true of the tracing half.
     """
     import os
 
     os.environ["VOXSEARCH_ENABLE_TRACING"] = "false"
+    os.environ["VOXSEARCH_LLM_PROVIDER"] = "none"
+    os.environ.pop("OPENAI_API_KEY", None)
     yield
 
 
@@ -127,10 +137,37 @@ def label_every_excerpt(label: str):
     return handler
 
 
+def classify_like_the_rules(prompt: str):
+    """A QueryClassification handler that agrees with the rule-based classifier.
+
+    Delegating to the regexes rather than returning a fixed label keeps the stand-in behaving like a
+    competent model across every query a test throws at it — a summary question still widens top_k,
+    a factual one still narrows it — so tests assert on the pipeline rather than on a canned answer.
+    """
+    from app.graphs.states import new_query_state
+    from app.nodes.retrieval.query_analysis import QueryClassification, analyse_query
+
+    question = prompt.split("Question:", 1)[-1].strip()
+    ruled = analyse_query(new_query_state(question, "b"))
+    return QueryClassification(
+        reason="scripted stand-in", query_type=ruled["query_type"], query_scope=ruled["query_scope"]
+    )
+
+
 @pytest.fixture
 def scripted_llm():
-    """Answers, and judges every excerpt as directly answering, so the happy path flows."""
-    return ScriptedLLM(handlers={"RelevanceVerdicts": label_every_excerpt("answers")})
+    """A stand-in that answers every stage, so the happy path flows end to end.
+
+    Needs a handler per schema the enabled nodes use: an unscripted schema returns None, which the
+    nodes correctly treat as "model unavailable" and record as an error — so a missing handler shows
+    up as a degraded pipeline rather than as an obvious test failure.
+    """
+    return ScriptedLLM(
+        handlers={
+            "RelevanceVerdicts": label_every_excerpt("answers"),
+            "QueryClassification": classify_like_the_rules,
+        }
+    )
 
 
 @pytest.fixture(scope="session")

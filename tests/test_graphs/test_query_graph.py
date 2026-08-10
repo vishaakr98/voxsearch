@@ -106,7 +106,12 @@ def test_graph_with_an_llm_returns_a_generated_answer(answering_graph):
 
     assert final["answer"] == llm.completion
     assert final["errors"] == []
-    assert "Elias Thorn" in llm.prompts[0], "the context must reach the model"
+    # Searched across every prompt rather than indexed: which position generation occupies depends
+    # on how many judging stages are enabled, and pinning an index makes this test fail whenever a
+    # flag flips rather than when the context stops reaching the model.
+    assert any(
+        "Elias Thorn" in prompt for prompt in llm.prompts
+    ), "the context must reach the model"
 
 
 def test_context_is_ordered_chronologically_not_by_relevance(answering_graph):

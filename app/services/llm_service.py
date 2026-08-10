@@ -5,6 +5,7 @@ import logging
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
+from copy import deepcopy
 from typing import Callable, Iterator, Protocol, TypeVar
 
 import ollama
@@ -38,6 +39,79 @@ def parse_keep_alive(value: str) -> int | str:
         return int(value)
     except (TypeError, ValueError):
         return value
+
+
+# Keywords OpenAI's strict schema mode rejects outright. Stripped rather than translated: they are
+# validation hints for Pydantic's benefit, and the model is constrained by the grammar anyway.
+_UNSUPPORTED_SCHEMA_KEYS = (
+    "default",
+    "minLength",
+    "maxLength",
+    "pattern",
+    "format",
+    "minimum",
+    "maximum",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "multipleOf",
+    "minItems",
+    "maxItems",
+    "uniqueItems",
+)
+
+
+def strict_json_schema(schema: dict) -> dict:
+    """Rewrites a Pydantic JSON schema into the subset OpenAI's strict mode accepts.
+
+    Strict mode requires `additionalProperties: false` and every property listed in `required` —
+    but two of this project's schemas have defaulted fields (`ChunkVerdict.quote`,
+    `ClaimCheck.support`) which Pydantic therefore leaves out of `required`, so the schema as
+    generated is rejected.
+
+    Promoting those to required **on the wire** is safe precisely because the Pydantic model still
+    declares the default: the model must now emit `"quote": ""` rather than omitting the key, and
+    `model_validate_json` accepts that identically. Which is why this lives here and not in the
+    nodes — four node modules and their schemas stay exactly as they are.
+
+    Property order is preserved by mutating a copy in place rather than rebuilding: dict order is
+    load-bearing for `QueryClassification`, whose `reason` field is declared first so that
+    constrained decoding produces the reasoning before the labels.
+
+    Does not mutate the input — `model_json_schema()` results may be cached and shared.
+    """
+    return _strictify(deepcopy(schema))
+
+
+def _strictify(node: object) -> object:
+    if isinstance(node, list):
+        return [_strictify(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+
+    for key in _UNSUPPORTED_SCHEMA_KEYS:
+        node.pop(key, None)
+
+    for key in ("properties", "$defs", "definitions"):
+        section = node.get(key)
+        if isinstance(section, dict):
+            for name, child in section.items():
+                section[name] = _strictify(child)
+
+    for key in ("items", "prefixItems", "additionalItems"):
+        if key in node:
+            node[key] = _strictify(node[key])
+
+    for key in ("anyOf", "oneOf", "allOf"):
+        if isinstance(node.get(key), list):
+            node[key] = [_strictify(item) for item in node[key]]
+
+    properties = node.get("properties")
+    if isinstance(properties, dict):
+        node["additionalProperties"] = False
+        # Every property, in declaration order. Strict mode has no notion of an optional field.
+        node["required"] = list(properties)
+
+    return node
 
 
 @contextmanager
@@ -248,11 +322,272 @@ class OllamaLLM:
         return {"temperature": self.temperature, "num_ctx": self.num_ctx}
 
 
+# Statuses that will not fix themselves inside a request: a bad key, a forbidden project, a model
+# that does not exist. Retrying them burns five more paid calls per question for the same answer.
+_FATAL_STATUSES = (401, 403, 404)
+
+
+class OpenAILLM:
+    """OpenAI client, holding the same never-raise contract as OllamaLLM.
+
+    Two models, split along the Protocol's own seam. `complete()` writes the answer and has exactly
+    one caller; `structured()` does the four judging stages — labelling a chunk, locating a
+    supporting sentence, classifying a question, rewriting a query. Prose gets the stronger model
+    because prose is what the reader sees; the judging work is extractive and does not need it.
+
+    Nothing here raises. A rate limit, an expired key or a refusal all return "" or None, which is
+    the same thing every node already handles as "no model" — so the pipeline degrades to returning
+    passages rather than failing the request.
+    """
+
+    def __init__(
+        self,
+        model: str | None = None,
+        judge_model: str | None = None,
+        api_key: str | None = None,
+        base_url: str | None = None,
+        temperature: float | None = None,
+        timeout: float | None = None,
+        client: object | None = None,
+    ) -> None:
+        settings = get_settings()
+        self.model = model or settings.openai_model
+        self.judge_model = judge_model or settings.openai_judge_model
+        self.temperature = temperature if temperature is not None else settings.llm_temperature
+        self._api_key = api_key if api_key is not None else settings.openai_api_key
+        self._send_temperature = settings.openai_send_temperature
+        self._probe_timeout = settings.openai_probe_timeout_seconds
+        # Set once a fatal status is seen, so /health stops claiming to work and the remaining
+        # stages of the same question stop paying for calls that cannot succeed.
+        self._known_bad = False
+
+        if client is not None:
+            self._client = client
+            return
+
+        import openai  # Imported here so the module still loads without the package installed.
+
+        options: dict = {
+            "api_key": self._api_key,
+            "timeout": timeout or settings.llm_timeout_seconds,
+            "max_retries": settings.openai_max_retries,
+        }
+        base = base_url if base_url is not None else settings.openai_base_url
+        if base:
+            options["base_url"] = base
+        self._client = openai.OpenAI(**options)
+
+    def available(self) -> bool:
+        """Whether a generated answer is possible, answered without a network call.
+
+        Deliberately not a request. `/health` is polled once a second by the readiness probe, every
+        thirty by the Docker healthcheck, and twice per Streamlit rerun — for a hosted API each of
+        those would be a rate-limited, billable round trip to answer a question that has no useful
+        "reachable" answer anyway. What the caller actually wants to know is whether it will get
+        prose or excerpts, and before a request that is "is a key configured".
+
+        The gap this leaves — a key that is present but wrong — is closed by `warm()` at startup and
+        by the sticky flag on the request path, rather than by probing on every poll.
+        """
+        return bool(self._api_key) and not self._known_bad
+
+    def warm(self) -> None:
+        """Verifies the key and the model id once, at boot.
+
+        Off-Protocol and duck-typed by Services.warm(), which calls it unguarded — so this must
+        swallow everything.
+
+        Worth the one call: it turns a wrong key or a mistyped model into a single startup warning
+        instead of five silently failing stages on every question. Its own short timeout with
+        retries disabled, because the API is given 120s to become ready and a warm probe against a
+        black-holed network would otherwise blow that and have start.sh replace a healthy process.
+        """
+        if not self._api_key:
+            return
+        try:
+            self._client.with_options(
+                timeout=self._probe_timeout, max_retries=0
+            ).models.retrieve(self.model)
+        except Exception as error:
+            self._note_failure(error)
+            logger.warning(
+                "openai warm-up failed for model %r: %s — answers may fall back to excerpts",
+                self.model,
+                error,
+            )
+
+    def complete(self, prompt: str, system: str = "") -> str:
+        sink = _token_sink.get()
+        if sink is not None:
+            return self._complete_streaming(prompt, system, sink)
+        messages = self._messages(prompt, system)
+        with tracing.llm_span(
+            "generate", self.model, messages, provider="openai", **self._options()
+        ) as call:
+            try:
+                response = self._client.chat.completions.create(
+                    model=self.model, messages=messages, **self._options()
+                )
+            except Exception as error:
+                self._note_failure(error)
+                logger.warning("openai completion failed: %s", error)
+                return ""
+            text = (self._content(response) or "").strip()
+            call.record(text, response)
+            return text
+
+    def _complete_streaming(self, prompt: str, system: str, sink) -> str:
+        """Same completion, forwarded token by token as it arrives.
+
+        Returns the whole answer exactly as the blocking path does, so every node downstream —
+        including the self-check that may reject it — is unaffected by whether anyone was watching.
+        """
+        parts: list[str] = []
+        messages = self._messages(prompt, system)
+        with tracing.llm_span(
+            "generate", self.model, messages, provider="openai", streamed=True, **self._options()
+        ) as call:
+            final = None
+            try:
+                sink("start", "")
+                stream = self._client.chat.completions.create(
+                    model=self.model,
+                    messages=messages,
+                    stream=True,
+                    # Without this a streamed answer reports no tokens at all, which would make
+                    # every streamed question invisible in the cost figures.
+                    stream_options={"include_usage": True},
+                    **self._options(),
+                )
+                for chunk in stream:
+                    # The usage chunk arrives last and carries an *empty* choices list, so
+                    # indexing it unconditionally raises IndexError on the final chunk of every
+                    # streamed answer — and never on the blocking path, where it cannot be seen.
+                    choices = getattr(chunk, "choices", None) or []
+                    if choices:
+                        piece = getattr(choices[0].delta, "content", None) or ""
+                        if piece:
+                            parts.append(piece)
+                            sink("token", piece)
+                    # Prefer whichever chunk actually carries the counts over merely the last one,
+                    # so a keepalive arriving afterwards cannot displace them.
+                    if getattr(chunk, "usage", None) or final is None:
+                        final = chunk
+            except Exception as error:
+                self._note_failure(error)
+                logger.warning("openai streaming completion failed: %s", error)
+            text = "".join(parts).strip()
+            call.record(text, final)
+            return text
+
+    def structured(self, prompt: str, schema: type[Schema], system: str = "") -> Schema | None:
+        """Constrains decoding to the schema, then validates and retries once.
+
+        Uses the judging model, not the answer model. Strict mode guarantees the *shape* of the
+        reply; it says nothing about whether the content is true, which is why the callers still
+        verify quotes against the source text themselves.
+        """
+        messages = self._messages(prompt, system)
+        response_format = {
+            "type": "json_schema",
+            "json_schema": {
+                "name": schema.__name__,
+                "schema": strict_json_schema(schema.model_json_schema()),
+                "strict": True,
+            },
+        }
+        for attempt in (1, 2):
+            with tracing.llm_span(
+                schema.__name__,
+                self.judge_model,
+                messages,
+                provider="openai",
+                schema=schema.__name__,
+                attempt=attempt,
+                **self._options(),
+            ) as call:
+                try:
+                    response = self._client.chat.completions.create(
+                        model=self.judge_model,
+                        messages=messages,
+                        response_format=response_format,
+                        **self._options(),
+                    )
+                except Exception as error:
+                    self._note_failure(error)
+                    logger.warning("openai structured call failed: %s", error)
+                    return None
+
+                choice = (getattr(response, "choices", None) or [None])[0]
+                message = getattr(choice, "message", None)
+
+                # A refusal is a decision, not a transient parse failure. Sampling again pays
+                # twice for the same answer.
+                refusal = getattr(message, "refusal", None)
+                if refusal:
+                    call.record(str(refusal), response)
+                    logger.warning("openai refused %s: %s", schema.__name__, refusal)
+                    return None
+
+                content = getattr(message, "content", None) or ""
+                call.record(content, response)
+
+                # Truncated JSON raises JSONDecodeError below and so *looks* retryable, but a
+                # retry hits the same limit. Named separately or the diagnosis becomes "the model
+                # is bad at JSON" rather than "the answer did not fit".
+                if getattr(choice, "finish_reason", None) == "length":
+                    logger.warning(
+                        "openai structured output for %s was truncated by the token limit",
+                        schema.__name__,
+                    )
+                    return None
+
+                try:
+                    return schema.model_validate_json(content)
+                except (ValidationError, json.JSONDecodeError) as error:
+                    logger.warning(
+                        "structured output invalid (attempt %d/2) for %s: %s",
+                        attempt,
+                        schema.__name__,
+                        error,
+                    )
+        return None
+
+    def _note_failure(self, error: Exception) -> None:
+        """Demotes this client permanently on a status that cannot recover on its own.
+
+        Matched on `status_code` rather than exception class so the SDK's exception hierarchy is not
+        part of this module's contract — and so a test can raise a plain stand-in carrying a status.
+        """
+        if getattr(error, "status_code", None) in _FATAL_STATUSES:
+            if not self._known_bad:
+                logger.warning(
+                    "openai returned %s; treating the provider as unavailable until restart",
+                    getattr(error, "status_code", None),
+                )
+            self._known_bad = True
+
+    def _content(self, response) -> str:
+        choices = getattr(response, "choices", None) or []
+        if not choices:
+            return ""
+        return getattr(choices[0].message, "content", None) or ""
+
+    def _messages(self, prompt: str, system: str) -> list[dict[str, str]]:
+        messages = [{"role": "system", "content": system}] if system else []
+        return messages + [{"role": "user", "content": prompt}]
+
+    def _options(self) -> dict:
+        """No num_ctx or keep_alive equivalent: the context window is the model's own, and nothing
+        is held resident for us. temperature is omitted entirely when the model rejects it."""
+        return {"temperature": self.temperature} if self._send_temperature else {}
+
+
 class NullLLM:
     """Stands in when no model is reachable, so the graph degrades instead of failing.
 
-    Keeps the pipeline usable when Ollama is down and lets the test suite run without a
-    4.7 GB download.
+    Keeps the pipeline usable when the provider is down or unconfigured, and lets the test suite
+    run with no key and no local model.
     """
 
     def available(self) -> bool:
@@ -266,5 +601,38 @@ class NullLLM:
 
 
 def get_llm() -> LLM:
+    """The configured provider, or NullLLM if it cannot be used.
+
+    Never raises and never falls back between providers. A misconfigured provider degrades to
+    returning retrieved passages — the same behaviour every node already handles — rather than
+    quietly billing a different backend than the one that was asked for.
+    """
+    settings = get_settings()
+    provider = settings.llm_provider
+
+    if provider == "none":
+        # Said out loud, because "no provider" and "broken provider" produce identical symptoms
+        # from the outside: passages instead of prose.
+        logger.info("llm_provider is none: answers will be retrieved passages only")
+        return NullLLM()
+
+    if provider == "openai":
+        if not settings.openai_api_key:
+            logger.warning(
+                "llm_provider is openai but no OPENAI_API_KEY is set — in the environment or in "
+                ".env — so answers will be retrieved passages only"
+            )
+            return NullLLM()
+        try:
+            return OpenAILLM()
+        except ImportError:
+            logger.warning(
+                "llm_provider is openai but the openai package is not installed "
+                "(pip install -r requirements.txt); answers will be retrieved passages only"
+            )
+            return NullLLM()
+
+    # Ollama is probed rather than assumed: it is a local process that may simply not be running,
+    # and unlike a hosted API that question has a cheap, meaningful answer.
     llm = OllamaLLM()
     return llm if llm.available() else NullLLM()

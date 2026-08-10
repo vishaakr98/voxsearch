@@ -28,7 +28,7 @@ Options:
   --status         Report what is running, then exit
   --stop           Stop the services; do not start them again
   --docker         Act on the Docker Compose stack instead of local processes
-  --with-ollama    Include Ollama when no service is named
+  --with-ollama    (disabled for restart) Ollama is not started by these scripts any more
   --force          Act even with ingestion in flight, and skip the prompt
   --no-wait        Return as soon as the processes are spawned
   -h, --help       This message
@@ -141,7 +141,14 @@ fi
 failed=""
 for svc in $targets; do
   if [ "$svc" = ollama ]; then
-    if [ "$do_stop_only" -eq 1 ]; then ollama_stop; else ollama_restart || failed="$failed ollama"; fi
+    # Stopping stays live — with the provider on OpenAI, stopping Ollama is the useful
+    # direction. Starting it is what this configuration is avoiding.
+    if [ "$do_stop_only" -eq 1 ]; then
+      ollama_stop
+    else
+      # ollama_restart || failed="$failed ollama"
+      warn "  ollama: restart disabled in this configuration; use scripts/stop.sh --with-ollama"
+    fi
     continue
   fi
   if ! stop_service "$svc"; then

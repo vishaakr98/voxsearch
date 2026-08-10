@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 #
-# Starts VoxSearch: the API and the Streamlit interface, optionally MLflow and Ollama.
+# Starts VoxSearch: the API and the Streamlit interface, optionally MLflow.
+#
+# Ollama is no longer started here. The default provider is OpenAI, and keeping an 8B model
+# resident locally is the cost this configuration exists to avoid. Both places that would start
+# it are commented out rather than deleted, so restoring it is uncommenting two lines.
 #
 # Idempotent by design. A service already serving is reported and left alone rather than
 # bounced, so running this twice is harmless and it can be used to fill in a half-up stack.
@@ -25,7 +29,7 @@ Services: api frontend mlflow ollama
 
 Options:
   --all            Also start mlflow
-  --with-ollama    Also start Ollama if it is not already up
+  --with-ollama    (disabled) Ollama is not started by these scripts any more
   --docker         Bring up the Docker Compose stack instead of local processes
   --status         Report what is running, then exit
   --skip-checks    Skip the preflight checks
@@ -66,19 +70,33 @@ PYEOF
 
   # Answer generation degrades to returning retrieved passages rather than failing, so this
   # is worth a line but never a refusal.
-  if serving ollama; then
-    if command -v ollama >/dev/null 2>&1 && ! ollama list 2>/dev/null | grep -q '^llama3'; then
-      warn "note: Ollama is up but llama3 is not pulled (ollama pull llama3)"
-    fi
-  elif [ "$with_ollama" -eq 0 ]; then
-    warn "note: Ollama is not running; answers will be retrieved passages only (--with-ollama)"
-  fi
+  #
+  # Asked of the app rather than by grepping .env: only Settings knows about the unprefixed
+  # OPENAI_API_KEY alias, environment-over-file precedence, and llm_provider=none. Prints one
+  # token, never the key.
+  case "$("$PY" - <<'PYEOF' 2>/dev/null
+from app.config import get_settings
+s = get_settings()
+print(s.llm_provider if s.llm_provider != "openai" else ("ok" if s.openai_api_key else "nokey"))
+PYEOF
+)" in
+    nokey)
+      warn "note: llm_provider is openai but no OPENAI_API_KEY was found (in .env or the"
+      warn "      environment); answers will be retrieved passages only"
+      ;;
+    none)
+      warn "note: llm_provider is none; answers will be retrieved passages only"
+      ;;
+    ollama)
+      serving ollama || warn "note: llm_provider is ollama but nothing is serving 11434"
+      ;;
+  esac
 }
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --all)         do_all=1 ;;
-    --with-ollama) with_ollama=1 ;;
+    --with-ollama) with_ollama=1; warn "note: --with-ollama is disabled and does nothing" ;;
     --docker)      use_docker=1 ;;
     --status)      print_status; exit 0 ;;
     --skip-checks) skip_checks=1 ;;
@@ -109,7 +127,10 @@ if [ -z "$(printf '%s' "$targets" | tr -d ' ')" ]; then
   targets="$DEFAULT_START"
   [ "$do_all" -eq 1 ] && targets="$MANAGED"
 fi
-[ "$with_ollama" -eq 1 ] && targets="ollama $targets"   # first, so the API sees it at startup
+# Ollama is not started by these scripts. The provider defaults to OpenAI, and running an 8B
+# model locally is the load this was meant to avoid. To restore: uncomment this line and the
+# ollama_start call below.
+# [ "$with_ollama" -eq 1 ] && targets="ollama $targets"   # first, so the API sees it at startup
 
 [ "$skip_checks" -eq 1 ] || preflight
 
@@ -118,7 +139,11 @@ say "starting:$(printf ' %s' $targets)"
 failed=""
 for svc in $targets; do
   if [ "$svc" = ollama ]; then
-    ollama_start || failed="$failed ollama"
+    # The branch stays even though the call is gone: `is_service ollama` is still true, so removing
+    # it would let `scripts/start.sh ollama` fall through to start_service, where command_of returns
+    # nothing and the script would nohup an empty command into a log.
+    # ollama_start || failed="$failed ollama"
+    warn "  ollama: not started by these scripts; see the header comment"
     continue
   fi
   # `running` is process-level and `serving` is behavioural; a process that is up but not

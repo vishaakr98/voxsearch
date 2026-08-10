@@ -15,7 +15,8 @@ PY="${VOXSEARCH_PY:-.venv/bin/python}"
 LOG_DIR="${VOXSEARCH_LOG_DIR:-logs}"
 DB="${VOXSEARCH_DATABASE_PATH:-data/voxsearch.db}"
 
-MANAGED="api frontend mlflow"   # ollama is deliberately not here; it is a shared service
+MANAGED="api frontend mlflow"   # ollama is deliberately not here: a shared service, and
+                                # currently not started at all — the provider is OpenAI
 DEFAULT_START="api frontend"    # the pair that constitutes "the application"
 
 STOP_TIMEOUT="${STOP_TIMEOUT:-15}"    # seconds to wait after SIGTERM before SIGKILL

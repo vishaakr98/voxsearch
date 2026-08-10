@@ -40,6 +40,10 @@ def configure(settings: Settings | None = None) -> bool:
     if not settings.enable_tracing:
         for name in _TRACING_VARS:
             os.environ.pop(name, None)
+        # Said out loud rather than returned quietly. Tracing that is off looks exactly like
+        # tracing that is broken — same empty project, same silent log — and the only way to tell
+        # them apart from the outside is for the decision to appear in the startup log either way.
+        logger.info("tracing disabled: set VOXSEARCH_ENABLE_TRACING=true to send traces")
         return False
 
     # Accepted from settings as well as the environment, so the key can live in .env beside
@@ -90,13 +94,17 @@ def flush() -> None:
     The SDK batches uploads on a background thread, and under a server that exits without warning
     those batches are simply lost (langsmith-sdk#457). Called on shutdown so a short-lived run
     still produces the traces it recorded.
+
+    The queue belongs to the client the spans posted through, which is the process-wide singleton
+    the SDK hands out lazily — not to `Client()`, which builds a fresh one with an empty queue and
+    would drain nothing while appearing to work.
     """
     if not is_enabled():
         return
     try:
-        from langsmith import Client
+        from langsmith.run_trees import get_cached_client
 
-        Client().flush()
+        get_cached_client().flush()
     except Exception as error:  # noqa: BLE001
         logger.warning("could not flush traces: %s", error)
 

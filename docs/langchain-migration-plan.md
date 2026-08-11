@@ -1,12 +1,27 @@
 # VoxSearch → LangChain + LangGraph migration plan
 
-> **For the agent executing this document.** This is a phased migration plan. Read "How to use this document" and "Non-negotiable constraints" in full before touching any code. Every factual claim marked **[V]** was empirically verified in this repo's venv on 2026-08-10; re-verify with the given command if anything behaves unexpectedly. Phases are ordered by dependency — do not reorder. Each phase has an explicit gate that must pass before the next begins.
+> **For the agent executing this document.** This is a phased migration plan. Read "How to use this document" and "Non-negotiable constraints" in full before touching any code. Every factual claim marked **[V]** was empirically verified in this repo's venv; V1–V24 on 2026-08-10 and V25–V30 on 2026-08-11. Re-verify with the given command if anything behaves unexpectedly. Phases are ordered by dependency — do not reorder. Each phase has an explicit gate that must pass before the next begins.
+>
+> **Line numbers drift; symbol names do not.** This document was audited against the tree on 2026-08-11, but four commits had already moved most references. When a `file.py:NNN` reference does not land where it claims, trust the symbol name and grep for it — then fix the number as you pass.
+>
+> **Correction pass, 2026-08-11 (second audit).** The plan was re-verified end to end against the tree and the venv: the 392-test/13.2s baseline, all eight pinned package versions, all three defects and eleven of the V-claims (V2, V3, V4, V11, V16, V18, V20, V21, V22, V24, V29) were re-confirmed by execution rather than by reading. Seven errors were found and are now fixed in place:
+> 1. **§4.3 / §1 contradicted Phase 0** — they said only Phase 6 changes graph shape and that a red tripwire before Phase 6 means "revert", which instructs the agent to revert its own Phase 0 step 4. §4.3 now carries a table of which phase edits which tripwire.
+> 2. **Phase 0 step 4 said "update the two exact-order tripwires" — only one changes.** `no_content` is not an answering branch.
+> 3. **Phase 0.5 removed `permitted_cutoff` without accounting for its three non-search consumers** (`chunks_visible` in the API, the requery-skip router, and Phase 0's own spoiler gate). This was the one error that fails *silently* and permissively. Phase 0.5 §3 item 3 now splits it into `permitted_selector` / `permitted_count` / `permits`.
+> 4. **§9 said new learnings notes start at 15** — `learnings/15-hosted-providers.md` already exists. All eight shift to 16–23. `learnings/` is gitignored (`.gitignore:13`), so no history-based check can catch this; §9 now says to `ls` and raises the "deliverable but untracked" tension for the owner to settle.
+> 5. **Two miscitations:** the "quality gate has never fired" claim is at `learnings/13-system-decomposition.md:1217`, not `README.md:557`; the stale `recursion_limit` comment is at `test_query_graph.py:63-64`, not `:58-61`.
+> 6. **Phase 0.5's API rename covered the `/books` path but not the `book_id` request *field*.**
+> 7. **`ls .venv/bin` does not show "only python, python3, python3.12"** — it holds 63 entries. The substantive claim (no `pip`) is correct.
+>
+> Everything else in this document checked out, including all four tripwire test names and line ranges, the `book`=444-references-across-32-files count, the 86 Ollama references in `scripts/`, and the two defects it alleges in `evaluation/` (`sweep.py:99`'s `or`, and `runner.py:114` searching with no cutoffs).
 
 ---
 
 ## 1. Context: why this migration
 
-VoxSearch is an audio RAG application: Faster-Whisper transcription → custom timestamp-aware chunker → FAISS `IndexFlatIP` → LangGraph query graph → Ollama/Llama generation, producing answers with `[chN M:SS]` citations back to the source audio. FastAPI + Streamlit + SQLite. Baseline: **349 tests collected, all passing in ~14s, no LLM or model download required.**
+VoxSearch is an audio RAG application over spoken-word content — audiobooks, podcasts, talks, lecture series: Faster-Whisper transcription → custom timestamp-aware chunker → FAISS `IndexFlatIP` → LangGraph query graph → OpenAI generation, producing answers with `[chN M:SS]` citations back to the source audio. FastAPI + Streamlit + SQLite. Baseline: **392 tests collected, all passing in ~14s, no LLM call or model download required.**
+
+The domain vocabulary is still book-shaped (`book_id`, `BookIndex`, `assemble_book`) while the indexed library already is not — `faiss_store/` holds `the-odyssey` and `romeo-and-juliet` beside `doac-quits` and `doac-quitz`, podcast episodes. **Phase 0.5** generalises it.
 
 It works end to end but uses its frameworks at a fraction of their surface:
 
@@ -15,8 +30,8 @@ It works end to end but uses its frameworks at a fraction of their surface:
 
 Three concrete defects follow from that, and fixing them is a large part of this plan's value:
 
-1. **`app/api/routes.py:443`** rebuilds final graph state with `final.update(payload or {})` while consuming `stream_mode="updates"`. Because `errors` and `requery_history` are declared `Annotated[list[str], operator.add]` (`app/graphs/states.py:41,51`), the shallow merge makes them **last-writer-wins instead of accumulating**. `/qa/ask` and `/qa/ask/stream` therefore return different `warnings` for the same question. No test catches this — the equivalence test at `tests/test_api/test_routes.py:170` compares only 5 fields.
-2. **`app/services/llm_service.py:208`** retries structured output in a `for attempt in (1, 2)` loop that re-sends the byte-identical `messages` built once at `:207`, at `llm_temperature = 0.0` (`app/config.py:94`). The resample is deterministic, so the retry cannot possibly succeed where the first attempt failed.
+1. **`app/api/routes.py:444`** rebuilds final graph state with `final.update(payload or {})` while consuming `stream_mode="updates"`. Because `requery_history` and `errors` are declared `Annotated[list[str], operator.add]` (`app/graphs/states.py:41,51`), the shallow merge makes them **last-writer-wins instead of accumulating**. `/qa/ask` and `/qa/ask/stream` therefore return different `warnings` for the same question. No test catches this — the equivalence test at `tests/test_api/test_routes.py:170` compares only 5 fields.
+2. **`app/services/llm_service.py:514`** (`OpenAILLM.structured`) retries structured output in a `for attempt in (1, 2)` loop that re-sends the byte-identical `messages` built once at `:505`, at `llm_temperature = 0.0` (`app/config.py:134`). The resample is deterministic, so the retry cannot possibly succeed where the first attempt failed. The same bug sits in `OllamaLLM.structured` at `:282`, which Phase 2 deletes outright.
 3. **`app/services/ingestion.py:181`** calls `future.result()`, which re-raises, so one failed file fails the entire job. A 12-file audiobook that fails on file 11 re-transcribes everything — about two hours at the measured 5.6x realtime. `learnings/04-langgraph.md` already identifies this gap: *"no way to resume a partially-completed run. That last one matters for a 40-minute ingestion job that dies at the embedding step."*
 
 Additionally, `session_id` is threaded through `app/api/models.py:68`, `app/graphs/states.py:25` and `app/api/routes.py:365` and **read by no node** — there is no multi-turn conversation anywhere, server-side or client-side. Streamlit's history (`frontend/app.py:167`) is display-only and never transmitted (`frontend/api.py:80-90`).
@@ -27,29 +42,32 @@ Additionally, `session_id` is threaded through `app/api/models.py:68`, `app/grap
 
 Wrap the existing, measured logic in `Embeddings`, `BaseRetriever` and `BaseChatModel` so everything composes with LCEL, traces automatically in LangSmith, and works with LangGraph prebuilts — while the custom chunker, the `IDSelectorRange` spoiler filter and the deterministic self-check survive intact.
 
-This has a practical consequence the executing agent must understand: **phases 1–5 change no graph node names.** The four graph-shape tripwire tests (§4) therefore pass untouched through those phases. If a tripwire goes red before Phase 6, you have changed graph shape by accident — **stop and revert; do not edit the test.**
+This has a practical consequence the executing agent must understand: **phases 1–5 change no graph node names.** The four graph-shape tripwire tests (§4) therefore pass untouched through those phases. If a tripwire goes red **during phases 1–5**, you have changed graph shape by accident — **stop and revert; do not edit the test.**
+
+**Two phases do change graph shape, both deliberately, and both edit a tripwire in the same commit as the node:** Phase 0 step 4 adds `spoiler_postcondition`, and Phase 6 step 9 adds `contextualise_query`. Outside those two commits the rule above is absolute. An earlier draft of this document said "if a tripwire goes red before Phase 6, stop and revert" and separately that "only Phase 6 legitimately changes graph shape" — followed literally, that instructs the agent to revert its own Phase 0 work. Phases 0 and 6 are the exceptions; nothing else is.
 
 ### Decisions already taken by the project owner
 
 | Decision | Choice | Implication |
 |---|---|---|
-| Provider | Provider-swappable behind config; default local and **tools-capable** (`llama3.1:8b`) | Cloud is a config change, not a rewrite. Local default preserves the README's no-cloud guarantee |
+| Provider | **OpenAI only.** `gpt-4o` answers, `gpt-4o-mini` judges (`config.py:111-112`). The Ollama path is deleted, not retained | Tool calling is native and needs no model change. There is **no** no-cloud guarantee any more; the privacy discipline is now "the flag says what leaves," not "nothing leaves" |
 | Tool calling | **First-class production requirement** | Phase 7 is in scope, not optional. Ships behind a flag with measurement, but designed as a supported path |
+| Content model | **Generic spoken-word audio**, not audiobooks | Phase 0.5 renames `book` → `content` and adds per-content `progress_mode` |
 | Multi-turn | LangGraph checkpointer + `thread_id` | Must be **durable** (SQLite now, Postgres-ready), not `InMemorySaver` |
 | Ingestion | Transcript disk cache first, then the graph | Two independently shippable steps |
 | Verification | Characterization goldens + spoiler-leak gate + the two free dataset fields | Phase 0 blocks everything else |
 
-**Target outcome:** roughly −200 lines in `app/`, all three defects fixed, plus durable multi-turn conversation, tool-calling retrieval, and resumable ingestion.
+**Target outcome:** all three defects fixed, the Ollama path and the hand-rolled OpenAI client both gone, plus generic content types, durable multi-turn conversation, tool-calling retrieval, resumable ingestion, and an MCP server. The line-reduction figure in the original draft (−200) predates the OpenAI provider and must be re-derived against the current 679-line `llm_service.py`.
 
 ---
 
 ## 2. How to use this document
 
-1. **Work on a feature branch.** The repo convention (per project memory) is: always branch before working, never commit to `main`. Current branch at time of writing is `feat/langsmith-tracing`. Create a new branch off `main` for this work.
-2. **Run the baseline first:** `.venv/bin/python -m pytest -q` must show 349 passing before you start. If it does not, stop and report.
+1. **Work on a feature branch.** The repo convention (per project memory) is: always branch before working, never commit to `main`. Current branch at time of writing is `refactor/langchain-migration`. Create a new branch off `main` for this work.
+2. **Run the baseline first:** `.venv/bin/python -m pytest -q` must show 392 passing before you start. If it does not, stop and report.
 3. **Do one phase per commit** (or per small commit series). Do not begin a phase until the previous phase's gate passes.
 4. **Phase 0 is mandatory and blocking.** It builds the safety net that makes every later phase verifiable. Do not skip it, and do not interleave it with later phases.
-5. **The venv has no `pip`** — it is uv-managed. `ls .venv/bin` shows only `python`, `python3`, `python3.12`. Install dependencies with `uv pip install` or the project's usual mechanism, and add the pin to `requirements.txt` with a comment explaining why, matching the existing house style (see the `langsmith` comment at `requirements.txt:5-6`).
+5. **The venv has no `pip`** — it is uv-managed. `ls .venv/bin | grep -x pip` returns nothing; the directory itself holds 63 entries (`pytest`, `fastapi`, `mlflow`, `streamlit`, the CTranslate2 converters and so on), so do not use its contents as a signal that the venv is bare. Install dependencies with `uv pip install` or the project's usual mechanism, and add the pin to `requirements.txt` with a comment explaining why, matching the existing house style (see the `langsmith` comment at `requirements.txt:5-6`).
 6. **This is a learning-first project.** Every new concept gets a numbered note in `learnings/` (see §9). This is a deliverable, not optional polish.
 7. **When a claim marked [V] matters to a decision you are about to make, re-verify it.** Framework behaviour changes between versions.
 
@@ -57,13 +75,13 @@ This has a practical consequence the executing agent must understand: **phases 1
 
 ## 3. Verified environment facts
 
-All verified in this repo's venv: `langgraph 1.2.10`, `langchain-core 1.5.3`, `langsmith 0.10.15`, `langgraph-prebuilt 1.1.0`, `langgraph-checkpoint 4.1.1`, `faiss-cpu 1.14.3`, `ollama 0.6.2`, `sentence-transformers 5.6.1`.
+All verified in this repo's venv: `langgraph 1.2.10`, `langchain-core 1.5.3`, `langsmith 0.10.15`, `langgraph-prebuilt 1.1.0`, `langgraph-checkpoint 4.1.1`, `faiss-cpu 1.14.3`, `openai 2.53.0`, `sentence-transformers 5.6.1`.
 
 Several of these **invert the obvious approach**. Read them before designing anything.
 
 | # | Verified fact | Consequence for this plan |
 |---|---|---|
-| V1 | `llama3:latest` reports `capabilities: ['completion']`. Verify: `curl -s localhost:11434/api/tags \| python -c "import json,sys; print([(m['name'],m.get('capabilities')) for m in json.load(sys.stdin)['models']])"` | **Ollama is not the blocker — Llama 3.0 is.** Tool calling arrived in Llama 3.1. `ollama pull llama3.1:8b` unlocks it with no provider change |
+| ~~V1~~ | ~~`llama3:latest` reports `capabilities: ['completion']`~~ | **Historical — no longer applies.** This recorded that Llama 3.0 could not call tools, making a model pull a prerequisite for Phase 7. `llm_provider` now defaults to `openai` with `gpt-4o`, which calls tools natively, and Phase 2 deletes the Ollama path entirely. **Phase 7 has no model prerequisite.** Retained only so a reader of the git history knows why the original plan opened with `ollama pull` |
 | V2 | `compile(checkpointer=...)` makes `thread_id` **mandatory**; bare `invoke(state)` raises `ValueError: Checkpointer requires one or more of the following 'configurable' keys` | `checkpointer` **must** default to `None` in `build_query_graph`, or ~20 tests and 4 conftest fixtures break instantly |
 | V3 | With a checkpointer, a second `invoke` on the same `thread_id` makes `Annotated[list, operator.add]` keys **accumulate across turns** (`['x']` → `['x','x']`) | `errors` leaks turn 1's warnings into turn 5's `AskResponse.warnings`. Fix with `langgraph.types.Overwrite([])` |
 | V4 | Unset `NotRequired` keys **persist** from the previous turn | Turn 2 would search turn 1's `search_query` before `faiss_search` runs. Also affects `retrieved_chunks`, `relevant_chunks`, `assembled_context`, `context_chunks`, `answer`, `self_check_results`, `check_feedback`, `permitted_cutoff` |
@@ -81,12 +99,18 @@ Several of these **invert the obvious approach**. Read them before designing any
 | V16 | Only `langgraph.checkpoint.memory` and `langgraph.store.memory` are installed. `langgraph.checkpoint.sqlite`, `.postgres`, and `langgraph.store.sqlite` all raise `ModuleNotFoundError` | Durable checkpointing needs `langgraph-checkpoint-sqlite`, which pulls `aiosqlite` **and native `sqlite-vec`** — a second compiled artifact in the Docker build |
 | V17 | `config={"max_concurrency": N}` caps the `Send` fan-out executor (via `get_executor_for_config`). Measured max 2 live threads at `N=2` | The measured 4-files-at-2-threads transcription finding is preservable |
 | V18 | `DEFAULT_RECURSION_LIMIT = 10007`, not 25. Verify: `python -c "from langgraph._internal import _config; print(_config.DEFAULT_RECURSION_LIMIT)"` | The justification comment at `query_graph.py:45-47` is **stale**. The real reason for budget-first routing is unbounded wall clock (each requery = 1 LLM call + 1 search), not a superstep crash. Fix the comment; do **not** set `recursion_limit` |
-| V19 | `stream(..., subgraphs=True)` yields `((namespace,), {node: update})` — different tuple arity. With `subgraphs=False`, inner node names vanish entirely | Subgraphs would break `routes.py:434` outright, or collapse the SSE stream from 7 stage events to 3. See §5 (declined) |
-| V20 | `init_chat_model` is **not** in `langchain-core`; `langchain.chat_models` is `ModuleNotFoundError` | Provider switching needs the `langchain` package or a ~10-line local factory. Prefer the factory |
+| V19 | `stream(..., subgraphs=True)` yields `((namespace,), {node: update})` — different tuple arity. With `subgraphs=False`, inner node names vanish entirely | Subgraphs would break the stage-event loop at `routes.py:441-445` outright, or collapse the SSE stream from 7 stage events to 3. See §5 (declined) |
+| V20 | `init_chat_model` is **not** in `langchain-core`; `langchain.chat_models` is `ModuleNotFoundError`. Re-verified 2026-08-11 | Still true, but **moot**: with OpenAI as the only provider there is nothing to switch between. Instantiate `ChatOpenAI` directly; do not build the factory the original draft recommended |
 | V21 | `StateGraph.compile()` accepts `checkpointer`, `cache`, `store`, `interrupt_before`, `interrupt_after`, `debug`, `name`, `transformers` | All the machinery is available; none is used today |
 | V22 | `langgraph.types` exposes `interrupt`, `Send`, `Command`; `langgraph.prebuilt` exposes `ToolNode`, `tools_condition`, `InjectedState`, `InjectedStore`, `ToolRuntime`, `ValidationNode`, `create_react_agent` | Confirmed importable. `create_react_agent` still imports without a warning in this venv, but its LangChain 1.x home is `langchain.agents.create_agent`, which needs the extra `langchain` package |
 | V23 | The checkpoint serializer handles `np.ndarray` natively, but **`tuple` deserializes as `list`**, and frozen dataclasses emit `Deserializing unregistered type ... will be blocked in a future version` | Keep `Transcript`/`BookPart` out of checkpointed state and reconstruct at the fan-in |
-| V24 | There is **no pytest config file** anywhere in the repo. `anyio` ships a `pytest11` plugin | Phase 0 must add one for markers (`requires_ollama`, `slow`) and an `anyio_backend` fixture. **Do not add `pytest-asyncio`** |
+| V24 | There is **no pytest config file** anywhere in the repo — no `pytest.ini`, `setup.cfg`, `pyproject.toml` or `tox.ini`. `anyio` ships a `pytest11` plugin. Re-verified 2026-08-11 | Phase 0 must add one for markers (`requires_openai`, `slow`) and an `anyio_backend` fixture. **Do not add `pytest-asyncio`** |
+| V25 | A parameter typed `runtime: ToolRuntime` is **stripped from the model-visible schema** — a tool declaring `(n: int, runtime: ToolRuntime)` reports `args == ['n']` | Phase 7 layer 1 works as designed: the spoiler cutoff cannot appear in model-generated JSON |
+| V26 | `@tool(response_format="content_and_artifact")` returning `(str, list[dict])` produces a `ToolMessage` whose `.content` is the string the model sees and whose `.artifact` carries the structured list it **never** sees | Chunk records can ride the agent path without entering the prompt or the token budget |
+| V27 | The artifact is recoverable from final graph state by walking `messages` for `ToolMessage.artifact` | `spoiler_postcondition` can inspect agent-path evidence. Without this, Phase 7's layer 4 asserts over an empty `context_chunks` |
+| V28 | The artifact survives a checkpointer round-trip through `get_state` with `list`/`dict` types and `position` intact | Safe under Phase 6. Per V23's tuple→list caveat, keep artifacts as **lists of dicts**, never tuples |
+| V29 | `faiss.IDSelectorOr` composes `IDSelectorRange`s and filters **exactly inside the scan**: `IDSelectorOr(range(0,2), range(5,7))` over a 10-vector index returned exactly `{0,1,5,6}`. `IDSelectorArray`, `IDSelectorBatch`, `IDSelectorNot`, `IDSelectorAnd` are also present in faiss-cpu 1.14.3 | **The "exact and free" filtering property of §4.1(b) generalises beyond a prefix.** This is what makes `episodic` progress possible in Phase 0.5 without falling back to the metadata post-filtering that §4.1(b) forbids |
+| V30 | `ToolNode.invoke` called outside a compiled graph raises `ValueError: Missing required config key` | Phase 7's tool tests must exercise `ToolNode` through a compiled graph, not standalone |
 
 ---
 
@@ -104,35 +128,58 @@ Several of these **invert the obvious approach**. Read them before designing any
 
 Chunks are stored in `(chapter_id, start_time)` order, so listener progress collapses to one integer via two `bisect_right` calls (`faiss_service.py:49-55`), applied with `faiss.IDSelectorRange(0, cutoff)` inside `SearchParameters(sel=...)` at `:71-78`. This is **exact and free** — filtering happens inside the flat scan, so `top_k` is filled from permitted candidates only.
 
-`langchain_community.vectorstores.FAISS` post-filters on metadata, which silently returns **fewer than `top_k`** results whenever forbidden chunks outrank permitted ones. It also pickles by default, which this repo deliberately avoided (`save_index` uses `faiss.write_index` + hand-written JSON). **Keep `IndexFlatIP` + `IDSelectorRange`. Do not adopt LangChain's FAISS wrapper.**
+`langchain_community.vectorstores.FAISS` post-filters on metadata, which silently returns **fewer than `top_k`** results whenever forbidden chunks outrank permitted ones. It also pickles by default, which this repo deliberately avoided (`save_index` uses `faiss.write_index` + hand-written JSON). **Keep `IndexFlatIP` + in-scan ID selectors. Do not adopt LangChain's FAISS wrapper.**
+
+**This constraint survives Phase 0.5, and that is not obvious.** Generalising to podcasts breaks the assumption that permitted content is a *prefix*: a listener who heard episodes 1, 2 and 5 has a permitted **set**. The tempting fix is exactly the metadata post-filter this section forbids. It is not needed — V29 verifies that `faiss.IDSelectorOr` composes several `IDSelectorRange`s and still filters **inside the scan**, exactly. Because chunks stay sorted by `(chapter_id, start_time)`, each chapter occupies a contiguous range, so a permitted set is always a union of ranges. Phase 0.5 replaces `ContentIndex.permitted_cutoff()` with `permitted_selector()` on that basis — plus a `permitted_count()` and a `permits()` predicate for the three consumers outside retrieval that need the region as a number or a membership test rather than as a faiss object (see Phase 0.5 §3 item 3; getting this wrong is a *silent, permissive* failure). **The property being protected is "filtering happens inside the flat scan," not "the selector is a single range."**
 
 **(c) The deterministic self-check (`app/nodes/generation/self_check.py`).**
 
-Three of four checks are pure code: `check_citations_exist` (`:73`), `check_spoilers` (`:90`), `citation_coverage` (`:107`). Only grounding uses the model, and it is **extractive** — the model locates verbatim support, then the quote is verified against the context in code (`check_grounding`, `:150`), because measurement showed an 8B model asked for a verdict returns the agreeable one. **Do not replace with an LLM-as-judge.** These functions become the evaluators in Phase 9.
+Three of four checks are pure code: `check_citations_exist` (`:73`), `check_spoilers` (`:90`), `citation_coverage` (`:107`). Only grounding uses the model, and it is **extractive** — the model locates verbatim support, then the quote is verified against the context in code (`check_grounding`, `:150`).
+
+The original justification was that measurement showed *an 8B model asked for a verdict returns the agreeable one*. **That was measured on llama3 8B and has not been re-measured on `gpt-4o`** — treat it as history, not as a current claim about the model in use. The design stands regardless, and on a stronger ground: a verdict is unfalsifiable, whereas a located quote can be checked against the source in code. Keep the extractive form because it is verifiable, not because the model is weak. **Do not replace with an LLM-as-judge.** These functions become the evaluators in Phase 9.
 
 **(d) `evaluation/metrics.py`** — 79 lines with 16 tests whose expected values are worked out **by hand**, with a module docstring explaining why: a metric bug invalidates every conclusion and never announces itself. `random_hit_at_k` (`:62`) is analytic via `math.comb`, not sampled. **Do not migrate these to framework built-ins.** They are the asset.
 
 ### 4.2 The measurement culture
 
-`enable_reranking = False` (`app/config.py:109`) and `enable_llm_query_analysis = False` (`:117`) are **measured decisions**, not oversights. Reranking moved hit@1 from 0.75 → 0.50 and MRR from 0.88 → 0.61 while adding 14.4s per query. LLM query classification lost to a 0.92-accurate regex.
+**Read this section carefully — the current code no longer follows the rule it describes, and that is the point.**
 
-Two rules follow:
+The measured findings, both on **llama3 8B**, on the Kessel fixture:
 
-1. **Every new LLM stage ships behind a config flag, default off, until `evaluation/sweep.py` justifies otherwise.**
-2. Both findings were measured **on llama3 8B**. After the Phase 2 model change they must be **re-run**, because they may flip — a frontier or 3.1-class model may make reranking pay. Record the result either way; it is a finding worth having.
+- **Reranking** moved hit@1 from 0.75 → 0.50 and MRR from 0.88 → 0.61 while adding 14.4s per query, because an 8B model labelled a chunk with 0.126 cosine similarity as directly answering the question.
+- **LLM query classification** tied a 0.92-accurate regex exactly (same single miss) at +3.2s — and those regexes were written after seeing the fixture, so the comparison was biased toward them.
+
+On that evidence both flags were `False`. **They are now both `True`** — `enable_reranking` (`app/config.py:162`) and `enable_llm_query_analysis` (`:172`) — flipped on the expectation that a frontier model behaves differently. Their own comments concede the evidence has not arrived: *"Not yet re-measured: run `evaluation.sweep --ablate-rerank` against a real book"* and *"Worth re-running on phrasing they were not written against."*
+
+So the defaults currently run **ahead of** the measurement. Three rules follow:
+
+1. **Every new LLM stage ships behind a config flag, default off, until `evaluation/sweep.py` justifies otherwise.** The two flags above are a live exception, not a precedent. Phase 2 step 2's ablations are **outstanding work, not completed work** — and until they run, neither flag's current value is evidence of anything.
+2. **A new LLM stage is also a spend decision.** Every stage now bills per query against a hosted API. `llm_context_tokens` (`config.py:143`) is already described in its own comment as a spend cap. Report tokens and calls per query beside latency and accuracy.
+3. When the ablations do run, **record the result either way**. A finding that reranking still hurts on `gpt-4o` is as valuable as one that it helps, and right now nobody knows which is true.
 
 ### 4.3 The graph-shape tripwire tests
 
-Four tests in `tests/test_graphs/test_query_graph.py` assert graph structure:
+Four tests in `tests/test_graphs/test_query_graph.py` assert graph structure. **Identify them by name, not by line number** — an earlier draft of this document had three of these four ranges wrong, and following it literally would have edited two unrelated behavioural tests while leaving the real tripwires untouched:
 
-| Location | Asserts | Fragility |
-|---|---|---|
-| `:72-81` | Node-set **subset** of 6 names | Adding nodes is safe; renaming/removing these 6 breaks it |
-| `:170-181` | **Exact** happy-path visit order equality, 7 names including present-but-disabled `score_relevance` and `self_check` | Most brittle assertion in the suite. Any inserted/removed/renamed/reordered node fails it |
-| `:254-261` | **Exact** terminal `no_content` branch order, 4 names | Same |
-| `:184-204` | Back-edge traversal counts (`requery` × 2, `faiss_search` × 3) | Pins the `requery → faiss_search` cycle against `max_requeries = 2` |
+| Test | Location | Asserts | Fragility |
+|---|---|---|---|
+| `test_graph_exposes_the_expected_nodes` | `:72-81` | Node-set **subset** of 6 names | Adding nodes is safe; renaming/removing these 6 breaks it |
+| `test_streaming_yields_one_update_per_node` | `:175-186` | **Exact** happy-path visit order equality, 7 names | Most brittle assertion in the suite. Any inserted/removed/renamed/reordered node fails it |
+| `test_empty_branch_skips_assembly_and_generation` | `:259-266` | **Exact** terminal `no_content` branch order, 4 names | Same |
+| `test_requery_loop_runs_and_terminates` | `:189-210` | Back-edge traversal counts (`requery` × 2, `faiss_search` × 3) | Pins the `requery → faiss_search` cycle against `max_requeries = 2` |
 
-**Guidance for the executing agent:** the `:170-181` exact-order test is not really a shape test — it is a *"no unannounced LLM stage has appeared"* test. Its brittleness is its function. **Do not weaken it to a subset check.** Only Phase 6 legitimately changes graph shape, and it needs exactly two one-line edits (prepending `contextualise_query` to the two exact-order lists) in the same commit as the node.
+The 7-name happy-path list is `analyse_query, spoiler_filter, faiss_search, score_relevance, context_assembly, generate, self_check`. **All seven now execute for real:** `enable_reranking` and `enable_self_check` are both `True` (`config.py:162,173`), so `score_relevance` and `self_check` are live stages, not disabled pass-throughs. An earlier draft described them as "present-but-disabled," which was true when written and changes what a failure of this test means — a regression here is now a behaviour change, not just a shape change.
+
+**Guidance for the executing agent:** `test_streaming_yields_one_update_per_node` is not really a shape test — it is a *"no unannounced LLM stage has appeared"* test, and with a hosted provider every unannounced stage also costs money. Its brittleness is its function. **Do not weaken it to a subset check.**
+
+**Exactly two phases legitimately change graph shape, and they touch different tripwires:**
+
+| Phase | Node added | Where | Tripwires that must be edited in the same commit |
+|---|---|---|---|
+| **Phase 0 step 4** | `spoiler_postcondition` | On the answering branches before `END` (`self_check`→ACCEPT, `disclaim`) | **`test_streaming_yields_one_update_per_node` only** — append `spoiler_postcondition` to the 7-name list |
+| **Phase 6 step 9** | `contextualise_query` | Between `START` and `analyse_query` | **Both** exact-order tests — prepend `contextualise_query` to each visit list |
+
+**Phase 0 touches one tripwire, not two.** `no_content` is a terminal branch, not an answering branch, so the `EMPTY` and `GIVE_UP` paths that `test_empty_branch_skips_assembly_and_generation` pins never reach `spoiler_postcondition` and its 4-name list is unchanged. Phase 6's node sits before the branch point, so both lists move. If you decide instead to place `spoiler_postcondition` on the `no_content` branch as well — defensible, since `no_content` also returns an answer, though one with no chunks to leak — then both tests change and you must say so in the commit message. Make that call deliberately; do not discover it from a red test.
 
 Also note V5: keeping nodes sync is a fifth, implicit tripwire.
 
@@ -148,15 +195,16 @@ Flagged so a future agent does not "improve" the migration by adding them.
 | `RecursiveCharacterTextSplitter` / any text splitter | Destroys the timestamp mapping. See §4.1(a) |
 | `ContextualCompressionRetriever` / `LLMChainExtractor` | This **is** LLM reranking, already measured at hit@1 0.75 → 0.50, +14.4s/query. Do not re-import a measured regression under a different class name |
 | Global `set_llm_cache()` | V10: a cache hit breaks token streaming. Production hit rate is ~zero anyway. Real value exists only in `evaluation/sweep.py` via per-instance `cache=` |
-| **Subgraphs** for retrieval/generation | V19: breaks `routes.py:434` or collapses the SSE stream 7 events → 3, a user-visible regression, for **zero** new capability. The requery back-edge also crosses the proposed boundary awkwardly. Revisit only when a second consumer genuinely needs retrieval alone |
+| **Subgraphs** for retrieval/generation | V19: breaks the stage-event loop at `routes.py:441-445` or collapses the SSE stream 7 events → 3, a user-visible regression, for **zero** new capability. The requery back-edge also crosses the proposed boundary awkwardly. Revisit only when a second consumer genuinely needs retrieval alone |
 | `BaseStore` / long-term memory store | Nothing cross-thread to store. Listener progress belongs in `metadata_service.py` as a plain table readable by `/books`; routing it through a graph store to reach HTTP handlers is backwards. V16: no durable store backend installed anyway |
 | Node-level `cache` in production | The default `key_func` pickles the whole node input (spoiler-safe but never hits). The tempting narrow `key_func` omitting `until_chapter`/`until_time_seconds` is a **silent spoiler leak** across requests, since one compiled graph is shared per process |
 | `langchain-huggingface` / `HuggingFaceEmbeddings` | A `SentenceTransformer` wrapper you already have, and it would take ownership of the `.tokenizer` that the chunker and the context budget both borrow (`embed.py:45-49`, `query_graph.py:129`) |
-| `langchain_core.output_parsers` JSON parsers | Strictly worse than Ollama's constrained decoding (`format=schema.model_json_schema()`). Parsing a maybe-JSON string is a downgrade from a grammar that cannot emit non-JSON |
+| `langchain_core.output_parsers` JSON parsers | Strictly worse than OpenAI strict structured outputs (`response_format={"type":"json_schema", …, "strict": true}`, `llm_service.py:506-513`). Parsing a maybe-JSON string is a downgrade from a schema the API cannot violate |
+| **External MCP servers as agent tools** (web search, wikis, book/podcast databases) | `check_spoilers` (`self_check.py:90`) validates only `[chN M:SS]` markers parsed out of the answer. External content carries no `chapter_id` or `start_time`, so **every existing spoiler guard is structurally blind to it** — all four Phase 7 layers included. A listener three episodes into a serialised podcast asks what happens to someone and gets an open-web summary, confidently and unguarded. The safety architecture assumes evidence is transcript-anchored; this breaks that at the root rather than at the edges. Revisit only given a way to *prove* external content spoiler-free, which for the open web does not exist. **Exposing VoxSearch as an MCP server (Phase 10) is the opposite direction and is in scope** |
 | Converting nodes to `Runnable` classes | LangGraph accepts plain callables. `learnings/04-langgraph.md` names plain functions as a deliberate choice. Ceremony for zero capability |
 | Making nodes `async def` | V5: breaks sync `stream()` and ~20 tests. V6: `astream` already gives you async without it |
 | `pytest-asyncio` | V24: anyio's pytest plugin is already installed. One `anyio_backend` fixture suffices |
-| `interrupt()` at the ingestion quality gate | The gate has never fired on real input (`README.md:557`), and there is no remediation to offer (`whisper_model` defaults to `base`, no larger model configured). Phase 8 uses a **better** interrupt: chapter-boundary confirmation |
+| `interrupt()` at the ingestion quality gate | The gate has never fired on real input (`learnings/13-system-decomposition.md:1217`), and there is no remediation to offer (`whisper_model` defaults to `base`, no larger model configured). Phase 8 uses a **better** interrupt: chapter-boundary confirmation |
 | Wrapping `BookIndex` as a `VectorStore` | `VectorStore` pushes toward `add_texts`/`similarity_search` semantics that discard prefix filtering. `BaseRetriever` is the smaller, safer surface |
 
 ---
@@ -169,25 +217,38 @@ Flagged so a future agent does not "improve" the migration by adding them.
 
 **Steps:**
 
-1. **Add a pytest config file** (V24) — `pytest.ini` or `[tool.pytest.ini_options]` in a new `pyproject.toml`. Register markers `requires_ollama` and `slow` (both deselected by default) and add an `anyio_backend` fixture returning `"asyncio"`.
+1. **Add a pytest config file** (V24) — `pytest.ini` or `[tool.pytest.ini_options]` in a new `pyproject.toml`. Register markers `requires_openai` and `slow` (both deselected by default) and add an `anyio_backend` fixture returning `"asyncio"`.
+   **`requires_openai` is not the free marker `requires_ollama` would have been.** It needs a real key and bills per call, so pin it to `gpt-4o-mini`, hold it to a handful of calls, and never let CI select it without a deliberately provisioned key.
 
 2. **Write two RED tests for the known defects.** They must fail before the fix and pass after.
    - Extend `tests/test_api/test_routes.py:170` (`test_ask_stream_final_payload_matches_the_blocking_endpoint`) from 5 fields to include `warnings`, `requery_count`, `retry_count`. This pins defect #1. **It needs a query where ≥2 nodes write to `errors`** for last-writer-wins to be observable — e.g. a scripted LLM with no `RelevanceVerdicts` handler (so `relevance_score.py:144` appends) followed by the `disclaim` warning (`query_graph.py:98`).
    - A test firing two threads at the `Services.graph` property (`app/api/deps.py:81-85`, unguarded by a lock) asserting one identity.
 
-3. **Introduce the `structured_or_none` seam** in `app/services/llm_service.py`, still backed by the existing `OllamaLLM`:
+3. **Introduce the `structured_or_none` seam** in `app/services/llm_service.py`, backed by the existing `OpenAILLM.structured` (`:498`):
    ```
    structured_or_none(model, schema, messages) -> Schema | None
    ```
    **This is the single most important design move in the migration.** Every node's fail-open contract depends on `None` (`query_analysis.py:160`, `relevance_score.py:144`, `requery.py:56`, `self_check.py`), but `.with_structured_output()` **raises**. Putting the retry/None semantics in one function with one golden test means Phase 2 changes one place, not nine.
-   Golden tests to pin: invalid JSON twice → exactly 2 client calls, returns `None`; invalid then valid → 2 calls, returns parsed; transport exception → exactly **1** call, returns `None` (no retry — current behaviour at `:238-240`); semantically-invalid-but-parseable → treated as `ValidationError`, retried.
 
-4. **Add the `spoiler_postcondition` node** to `app/graphs/query_graph.py`, on the answering branches before `END`. Asserts every entry in `context_chunks` has `position < permitted_cutoff` and raises `SpoilerLeak` otherwise. `position` is already carried on every hit (`faiss_search.py:35`). O(k) on ~5 dicts. This guards the pipeline **today** and is the hard gate for Phase 7. Note this changes graph shape — update the two exact-order tripwires in the same commit.
+   Golden tests to pin — the first four were in the original draft, the last three are guards the OpenAI path added and no test currently covers:
+   - invalid JSON twice → exactly 2 client calls, returns `None`
+   - invalid then valid → 2 calls, returns parsed
+   - semantically-invalid-but-parseable → treated as `ValidationError`, retried
+   - transport exception → exactly **1** call, returns `None` (no retry, `:529-533`)
+   - **`message.refusal` set → exactly 1 call, returns `None`, no retry** (`:541-547`). A refusal is a decision, not a transient parse failure
+   - **`finish_reason == "length"` → exactly 1 call, returns `None`, no retry** (`:553-561`). Truncated JSON *looks* retryable but a retry hits the same limit; it is named separately so the diagnosis stays "the answer did not fit" rather than "the model is bad at JSON"
+   - the `strict_json_schema()` rewrite is applied to the schema before it is sent (see step 5 below)
+
+   All three of the new cases return `None` on the **first** call. If Phase 2's replacement retries any of them, it has changed behaviour and burned a paid call to do it.
+
+4. **Add the `spoiler_postcondition` node** to `app/graphs/query_graph.py`, on the answering branches before `END`. Asserts every entry in `context_chunks` is inside the permitted region and raises `SpoilerLeak` otherwise. `position` is already carried on every hit (`faiss_search.py:35`). O(k) on ~5 dicts. This guards the pipeline **today** and is the hard gate for Phase 7. Note this changes graph shape — see the §4.3 table for **which** tripwire to edit (Phase 0 touches `test_streaming_yields_one_update_per_node` only) and do it in the same commit.
+   **Write it to take a list of chunk dicts, not to read `context_chunks` directly.** Phase 7's agent path never runs `context_assembly`, so a version hard-wired to that one state key silently asserts over an empty list on exactly the path it exists to guard. Phase 7 extends the caller to also pass every `ToolMessage.artifact` (V26–V28); keeping the predicate separate from its input is what makes that a three-line change instead of a rewrite.
+   **Express the membership test as a predicate, not as `position < permitted_cutoff`.** Writing the comparison inline against a single integer is the obvious implementation and it is a trap: Phase 0.5 makes the permitted region a *union of ranges* under `episodic`, where "less than a cutoff" is not merely wrong but silently permissive — it admits every chunk of every earlier episode the listener never played. Ask `ContentIndex` whether a position is permitted (`index.permits(position, until_chapter, until_time_seconds)`, the same raw bounds `search` already takes) rather than re-deriving the rule here. Under `linear` that predicate *is* `position < cutoff`, so Phase 0 behaviour is unchanged and Phase 0.5 changes one method instead of hunting for open-coded comparisons. This keeps §4.1(b)'s rule intact: the permitted region is computed in exactly one place.
 
 5. **Create `tests/test_characterization/`** with goldens **inline in the test files** (no snapshot library — at this size inline diffs are what you want to read in review). Each file needs a docstring saying it pins incidentals deliberately. Cheapest seams first:
    - Full `AskResponse` dict for 3 fixed questions via `TestClient` (covers the whole pipeline plus `build_ask_response`, `routes.py:372`)
    - The **exact `final["assembled_context"]` string** — one assertion pinning chunker output, chronological order, dedup, `[chN M:SS]` header format and budget trimming. Highest-leverage golden in the repo
-   - Stubbed-client request shape (extend `FakeClient`, `tests/test_services/test_llm_service.py:18`): that `format=<json schema>`, `temperature`, `num_ctx`, `keep_alive` and the system/user role split are unchanged
+   - Stubbed-client request shape. **Pin the shape the code actually sends, which is OpenAI's, not Ollama's** — an earlier draft pinned `format=<json schema>`, `num_ctx` and `keep_alive`, so it would have passed while an OpenAI structured-output regression went straight through. Pin instead: `response_format` with `"strict": true`, the `strict_json_schema()`-rewritten schema, the judging model (`gpt-4o-mini`), whether `temperature` is sent at all (`openai_send_temperature`, `config.py:123` — newer models reject an explicit one), and the system/user role split. Extend the OpenAI stub in `tests/test_services/test_openai_llm.py`; `FakeClient` (`tests/test_services/test_llm_service.py:18`) is the Ollama stub and dies with `OllamaLLM` in Phase 2
    - SSE event vocabulary and ordering (`sse_events()` helper already exists at `tests/test_api/test_routes.py:129`)
    - Full-run `errors` list **equality** — pins fail-open strings, their order, and the reducer together
    - Fail-open path per node: exact error strings from `query_analysis.py:159`, `relevance_score.py:144`, `requery.py:56`, `generate.py:60-72`, plus that `self_check` is skipped when `generated is False` (`self_check.py:189`) so no retry loop runs on a fallback answer
@@ -208,14 +269,118 @@ Flagged so a future agent does not "improve" the migration by adding them.
    - `min(top_k, cutoff)` clamping and the `position < 0` skip (`faiss_service.py:74-84`)
    - `check_citations_exist` reports an invented marker **verbatim and unnormalised** (deliberate, `self_check.py:84-86`)
 
-8. **Dataset additions (free, high value).** Add to `EvalQuestion` (`evaluation/dataset.py:23`), its loader (`:59`) and `validate_dataset` (`:74`):
+8. **Dataset additions (free, high value).** Add to `EvalQuestion` (`evaluation/dataset.py:23`), its loader (`load_dataset`, `:57`) and `validate_dataset` (`:74`). The dataset lives at `evaluation/datasets/kessel_point.json` and currently holds 12 questions with fields `question`, `query_type`, `expected_answer`, `answer_spans`, `notes`:
    - **`progress_variants`**: `[{until_chapter, until_time_seconds, expect: "answerable" | "no_content"}]`, two per question (just before and just after the answer span). 12 questions → ~36 cases, and **the spoiler filter is measured for the first time.**
-   - **`must_include`**: labelled key facts per question, e.g. `["nine", "twenty-three"]`, `["Marianne"]`, `["thirty-one"]`. Gives the project its **first answer-quality signal**. `expected_answer` is currently loaded (`:26`, `:64`) and read by nothing. Document in the docstring that this is key-fact recall, not faithfulness, and is gameable by verbosity — which is why `citation_coverage` is reported beside it.
+   - **`must_include`**: labelled key facts per question, e.g. `["nine", "twenty-three"]`, `["Marianne"]`, `["thirty-one"]`. Gives the project its **first answer-quality signal**. `expected_answer` is currently loaded (`:26`, `:63`) and read by nothing. Document in the docstring that this is key-fact recall, not faithfulness, and is gameable by verbosity — which is why `citation_coverage` is reported beside it.
    - Split `unanswerable` bookkeeping into `unanswerable_labelling` vs `no_content_expected`, or `validate_dataset`'s purpose quietly stops working once the graph is in the loop.
 
-9. **Fix the stale comment** at `query_graph.py:45-47` and `tests/test_graphs/test_query_graph.py:58-61` (V18). The budget-first router design is still right, but the reason is unbounded wall clock, not a superstep crash.
+9. **Fix the stale comment** in the `route_on_context` docstring (`query_graph.py:45-47`) and in the docstring of **`test_exhausted_budget_degrades_rather_than_looping`** (`tests/test_graphs/test_query_graph.py:63-64`) (V18). The budget-first router design is still right, but the reason is unbounded wall clock, not a superstep crash. *Identify the second one by test name:* an earlier draft cited `:58-61`, which is `test_too_few_chunks_triggers_a_requery_while_budget_remains` and carries no comment at all — the only two lines in the repo mentioning `recursion_limit` are `query_graph.py:46` and `test_query_graph.py:64`, so `grep -rn "recursion_limit"` finds both and is the reliable way in.
 
-**Gate:** both RED tests fail for the right reason; all characterization and spoiler-leak tests green on current `main` behaviour; `validate_dataset` clean with the new fields; 349 + new tests otherwise green.
+**Gate:** both RED tests fail for the right reason; all characterization and spoiler-leak tests green on current `main` behaviour; `validate_dataset` clean with the new fields; 392 + new tests otherwise green.
+
+---
+
+### Phase 0.5 — Generic audio content (no new dependencies)
+
+**Goal:** stop being an audiobook system. Audiobooks, podcasts, talks and lecture series are all spoken-word audio with ordered parts and listener progress; only the vocabulary and one filtering assumption are book-specific.
+
+Numbered 0.5 rather than renumbering Phases 1–9, because this document cross-references phase numbers throughout and §10 ranks them.
+
+**Why after Phase 0 and not before:** Phase 0's characterization goldens and spoiler-leak grid are the safety net that turns the largest mechanical change in the project into a **provable pure refactor**. Done in this order, the goldens must come out byte-identical, which is the strongest gate available (§7). Done first, the biggest rename in the repo runs with nothing underneath it.
+
+#### 1. Vocabulary: generalise the container, keep `chapter`
+
+`book` → `content` (444 references across 32 files). **`chapter` stays** — ID3 chapter frames and Podcasting 2.0 chapters are real standards, so a podcast having chapters is correct rather than book residue.
+
+| Today | After |
+|---|---|
+| `book_id` | `content_id` |
+| `BookIndex`, `BookPart`, `BookRecord` | `ContentIndex`, `ContentPart`, `ContentRecord` |
+| `assemble_book` | `assemble_content` |
+| `books` table, `GET /books` | `content` table, `GET /content` |
+| `chapter_id`, `until_chapter`, `chapter_count` | **unchanged** (344 references stay put) |
+| `[chN M:SS]` citation marker | **unchanged** |
+
+The marker not moving is the whole point. Phase 0's highest-leverage golden is the exact `assembled_context` string, the marker appears in the prompt (`generate.py:11`), the `CITATION` regex (`self_check.py:13`) and the context header (`context_assembly.py:17`) — so leaving it alone means the model sees an identical prompt and no measured number can drift. Renaming it is a separate, deliberate decision with its own rebaseline; do not fold it in here.
+
+#### 2. Content types and progress modes
+
+Two new fields on the content record. `content_type` is descriptive; **`progress_mode` is operative — it alone decides filtering.**
+
+```
+content_type:  "audiobook" | "podcast" | "talk" | "lecture_series" | "other"
+progress_mode: "linear" | "episodic" | "none"
+```
+
+| Mode | Timeline | Permitted set | Selector | Fits |
+|---|---|---|---|---|
+| `linear` | Cumulative, content-absolute (today's behaviour, unchanged) | Prefix `0..cutoff` | `IDSelectorRange` | Audiobook, lecture series |
+| `episodic` | **Per-chapter, each starting at 0** | Union of per-chapter prefixes | `IDSelectorOr` of ranges (V29) | Podcast series |
+| `none` | Single 0-based timeline | Everything | No selector | A standalone talk — nothing to spoil |
+
+#### 3. The invariant that actually blocks this
+
+This is the engineering; the rename is typing. **Episodic content raises on today's code**, by design:
+
+- `assemble_book` (`chapter_detect.py:60-72`) shifts every file after the first by the cumulative duration before it, producing content-absolute time.
+- `assert_retrieval_order` (`faiss_service.py:109`) is explicit: *"start_time is checked **globally**, not per chapter"* and *"A new chapter must start strictly later than the previous chunk."*
+- `permitted_cutoff` (`:49-55`) collapses progress to one integer via `bisect_right` over the **whole** index, which is only meaningful if time increases globally.
+
+A podcast's episode 2 restarts at 0:00, so global monotonicity fails and the build asserts. Three coordinated changes:
+
+1. **`assemble_content` applies cumulative offsets only under `linear`.** Under `episodic` each chapter keeps its own 0-based timeline. This is not merely permitted — it is *required* by the frontend, where `[ch5 14:32]` must seek to 14:32 **into episode 5's file**, not into a notional concatenated show.
+2. **`assert_retrieval_order` becomes mode-aware.** `linear` keeps today's global rule **verbatim**. `episodic` requires `chapter_id` non-decreasing globally and `start_time` non-decreasing **within** each chapter. Both keys still increase lexicographically, so chunks stay sorted and **each chapter still occupies a contiguous range** — which is exactly what makes the union selector expressible.
+3. **`ContentIndex.permitted_cutoff()` → `permitted_selector()`.** `linear` returns today's single `IDSelectorRange`; `episodic` bisects within each permitted chapter's contiguous range and ORs them (V29); `none` returns no selector. **Enforcement stays inside `ContentIndex`, computed from raw bounds** — §4.1(b) and Phase 7's layer 3 are preserved exactly.
+
+   **The single integer does not disappear, and this is the part that will bite you.** `permitted_cutoff` is two different things sharing one name: a *selector input* consumed inside `ContentIndex.search` (`faiss_service.py:67`), and a *state key* written by `spoiler_filter` (`spoiler_filter.py:25`) that three things outside retrieval read as a **count**. Replacing it wholesale with a selector breaks all three, and two of them fail silently:
+
+   | Consumer | Reads it as | What breaks if it becomes a selector |
+   |---|---|---|
+   | `AskResponse.chunks_visible` (`routes.py:391`) | `int` | A public API field. Pydantic rejects a selector outright — loud, at least |
+   | `route_on_context` (`query_graph.py:61`) | `int` | `exhausted_corpus = permitted > 0 and retrieved >= permitted`, the requery-skip. Degrades to "always requery", burning two extra LLM calls and two searches per question — **silent, and it costs money** |
+   | `spoiler_postcondition` (Phase 0 step 4) | `int` | The hard gate for Phase 7. Under `episodic` a prefix comparison is *permissive*, admitting earlier episodes the listener never played — **silent, and it is the spoiler leak the node exists to catch** |
+
+   Plus **18 references across the suite — 14 of them assertions** — in `tests/test_services/test_faiss_service.py` (9), `tests/test_graphs/test_query_graph.py` (6) and `tests/test_nodes/test_retrieval.py` (3). Three of those are not assertions but *inputs*: `test_query_graph.py:275,285,295` hand `route_on_context` a literal `"permitted_cutoff": 1 / 0 / 40`, which is the second row of the table above stated as a test. If the key stops being an integer those three stop testing anything meaningful while still passing.
+
+   **So make the split explicit rather than renaming one thing into another:**
+   - **`ContentIndex.permitted_selector(...)`** — the faiss object. **Never enters state.** It is not checkpoint-serialisable and would violate the plain-dicts rule at `faiss_search.py:14-18` (V23). It is constructed and consumed entirely inside `search`.
+   - **`ContentIndex.permitted_count(...)`** — the integer, still `bisect_right`-derived under `linear` (identical value to today) and the **sum of the permitted ranges' sizes** under `episodic`. This is what `spoiler_filter` writes to state. **Keep the state key named `permitted_cutoff`** so all 18 existing references, `AskResponse.chunks_visible` and the `route_on_context` requery-skip are untouched by this phase, and note in its docstring that "cutoff" is now a count rather than a prefix bound. Renaming the state key is a separate, deliberate commit with its own rebaseline — do not fold it in here, for exactly the reason the `[chN M:SS]` marker is not being renamed either.
+   - **`ContentIndex.permits(position, until_chapter, until_time_seconds) -> bool`** — the membership predicate Phase 0 step 4 calls. Under `linear` it is `position < permitted_count(...)`; under `episodic` it tests membership of the permitted range union; under `none` it is always `True`.
+
+   Three methods, one shared derivation of the permitted region, no caller passing policy. `chunks_visible` keeps meaning "how many chunks this listener may see", which stays true and useful in every mode.
+
+**Persist `progress_mode` in the FAISS sidecar `metadata.json`, not as a search argument.** The timeline convention is baked into the stored `start_time` values, so it is a property of the built index. A caller cannot supply it, and layer 3 stays pure: no caller passes policy, just as no caller passes a cutoff.
+
+**A hazard that disappears, and one that does not.** Phase 8 warns that dropping chapter 11 from a partial ingestion shifts chapter 12's absolute times ~1 hour earlier, silently over-including content — nothing raises, because both keys still increase. **Under `episodic` that cannot happen**, since timelines are not cumulative and a missing episode shifts nothing. Under `linear` it remains exactly as dangerous. Record both; the difference is a real argument for classifying podcast content correctly.
+
+#### 4. Migrating existing data
+
+Four items are already indexed. **Non-negotiable: the migration must not change any existing item's filtering behaviour.**
+
+- SQLite: `books` → `content`, add `content_type` and `progress_mode`, rebuild the `chunks_by_chapter` index on the renamed column (`metadata_service.py:13-37`). **Every existing row defaults to `audiobook` / `linear`**, reproducing today's behaviour byte-for-byte — including `doac-quits` and `doac-quitz`, which are podcasts and stay `linear` until deliberately reclassified.
+- **Reclassifying requires a re-ingest**, because the stored timeline convention differs. Say so in the API and the README; a mode flip on an existing index would reinterpret every `start_time` it holds.
+- FAISS sidecars: `progress_mode` defaults to `linear` when the key is absent, so existing `metadata.json` files load unchanged.
+- Disk directories are opaque slug ids and need no migration.
+
+#### 5. Reach
+
+- **API:** `content_id` replaces `book_id` in `app/api/models.py`; `GET /content` replaces `GET /books`. Keep `/books` as a deprecated alias for one release — `frontend/` uses it and so may saved client state.
+  **The path alias is not sufficient on its own: `book_id` is also a request *field*.** `AskRequest.book_id` (`models.py:63`) is posted in the JSON body by `frontend/api.py:85` and `:107`, and `IndexStats.book_id` (`:110`) is returned in a response body. The in-repo frontend is updated in the same commit, so it is not the risk; any client outside this repo posting `{"query": ..., "book_id": ...}` to `/qa/ask` is. Give the renamed field a validation alias (`content_id: str = Field(min_length=1, validation_alias=AliasChoices("content_id", "book_id"))`) for the same one-release window as the path alias, and add one test posting the legacy body shape. If you would rather take the break, that is a defensible call — but make it explicitly and say so in the README, rather than shipping a path alias that implies a compatibility promise the body shape does not honour.
+  **`AskResponse` is unaffected** — it carries no `book_id` (`models.py:87-101`), which is precisely why the Phase 0 goldens can come out byte-identical. See the gate below.
+- **Chapter detection:** `detect_chapters` (`chapter_detect.py:34`) infers from filenames and falls back to position order. For a podcast one file is one episode, so the existing fallback is already correct. Richer sources (ID3 chapter frames, RSS feeds) are **future work, not this phase**.
+- **Eval:** `progress_variants` gains a mode dimension. **Be honest that `episodic` ships unmeasured otherwise** — `evaluation/datasets/kessel_point.json` is an audiobook. §7 notes the fixture is a JSON segment list needing no audio and no Whisper run, so add a small episodic fixture here rather than deferring it.
+- **Docs:** `README.md` and `VOXSEARCH_SPEC.md` describe an audiobook system throughout.
+
+**Gate:** all Phase 0 goldens **byte-identical** after the rename — this is the entire reason for the ordering, and any drift means the rename was not pure. **This gate is achievable, and it is worth knowing why before you start:** `AskResponse` contains no `book_id`, and the `[chN M:SS]` marker is deliberately not being renamed, so both the full-`AskResponse` golden and the highest-leverage `assembled_context` string golden are untouched by the rename. Only the *request* bodies the goldens' `TestClient` calls send change. If an `AskResponse` golden does drift, the rename leaked into the response surface and is not pure.
+
+Also gate: spoiler-leak grid green under `linear` and re-run under `episodic`; migrated content returns **identical `(position, score)` lists** to pre-migration; `assert_retrieval_order` still rejects a global-monotonicity violation under `linear` and accepts per-chapter timelines under `episodic`; a `none`-mode item applies no filter; `IDSelectorOr` verified present in the built selector for a multi-range case.
+
+Plus three gates on the cutoff split above, all cheap and all guarding a silent failure:
+- **`permitted_count` returns the identical integer to today's `permitted_cutoff`** for every one of the 13 existing assertions, and `chunks_visible` is unchanged in the `AskResponse` goldens.
+- **`route_on_context`'s requery-skip still fires** — pin `exhausted_corpus` on a case where retrieval already returned everything permitted, under both modes. A silent regression here shows up only as a doubled LLM bill.
+- **`spoiler_postcondition` actually rejects an `episodic` leak.** Hand it a chunk from a permitted chapter's *later* episode-relative position and one from an unplayed earlier episode, and assert `SpoilerLeak` on the second. A prefix comparison passes this test wrongly, which is the whole point of writing it.
+
+**Rollback:** the rename is mechanical and revertable as one commit. The DB migration needs a down-migration written before the up-migration runs.
 
 ---
 
@@ -229,71 +394,81 @@ Flagged so a future agent does not "improve" the migration by adding them.
 
 1. `def ask_stream` → `async def ask_stream`; the body becomes a plain `async def body()` generator (`StreamingResponse` accepts it directly).
 2. `services.graph.stream(state, stream_mode="updates")` → `services.graph.astream(state, stream_mode=["updates", "values"])`, which yields `(mode, payload)` tuples.
-3. **The fix:** delete `final.update(payload or {})` (`:443`). Keep the **last `values` payload** as `final`. `values` mode emits fully-reduced state after each superstep, so `errors` and `requery_history` accumulate correctly and the two endpoints finally agree.
-4. Delete the `threading` and `queue` imports, the `run()` closure, `threading.Thread(...).start()` (`:456`), `tracing.current_run_tree()` (`:427`) and `tracing.continued_from(parent_run)` (`:436`).
-5. Delete `current_run_tree` (`tracing.py:217`) and `continued_from` (`:234`) — ~40 lines that exist **only** for the thread hop, as their own docstrings state.
+3. **The fix:** delete `final.update(payload or {})` (`:444`). Keep the **last `values` payload** as `final`. `values` mode emits fully-reduced state after each superstep, so `errors` and `requery_history` accumulate correctly and the two endpoints finally agree.
+4. Delete the `threading` and `queue` imports, the `run()` closure, `threading.Thread(...).start()` (`:455`), `tracing.current_run_tree()` (`:427`) and `tracing.continued_from(parent_run)` (`:436`).
+5. Delete `current_run_tree` (`tracing.py:276`) and `continued_from` (`:294`) — ~40 lines that exist **only** for the thread hop, as their own docstrings state.
 6. **Keep `streaming_to()` this phase** (V7). ContextVars propagate into LangGraph's executor threads, so the sink still reaches the sync `generate` node. `stream_mode="messages"` does nothing yet (no chat model), so switching now would silently stop the token stream.
 7. Leave `/qa/ask` sync — Starlette's threadpool is correct for a blocking CPU-bound pipeline, and the comment at `routes.py:333-337` explaining this stays valid.
 8. Add a `threading.Lock` around the lazy compile at `deps.py:83`.
 9. **Keep nodes sync** (V5).
 
-**Gate:** 349 green plus both Phase 0 RED tests now pass; `/qa/ask` and `/qa/ask/stream` return identical `warnings` for a query where two nodes append; all Phase 0 goldens unchanged.
+**Gate:** 392 green plus both Phase 0 RED tests now pass; `/qa/ask` and `/qa/ask/stream` return identical `warnings` for a query where two nodes append; all Phase 0 goldens unchanged.
 
 **Rollback:** single-file revert.
 
 ---
 
-### Phase 2 — Provider-swappable chat model with tool calling
+### Phase 2 — `ChatOpenAI`, and delete the Ollama path
 
-**Goal:** replace the hand-rolled Ollama client with a LangChain chat model, fix defect #2, delete ~300 lines, and make the provider a config choice.
+**Goal:** replace the hand-rolled OpenAI client with `ChatOpenAI`, **delete the Ollama path entirely**, fix defect #2, and stop maintaining two providers' worth of infrastructure for one provider.
 
-**Dependencies to add:**
+**Dependencies:**
 ```
 langchain-core==1.5.3      # promote transitive → explicit; your own stated rule at requirements.txt:5-6
-langchain-ollama==1.1.0    # needs langchain-core>=1.2.21,<2 ✓ and ollama>=0.6.1,<1 ✓ (you pin 0.6.2)
-langchain-openai           # optional, only if cloud is wanted
-langchain-anthropic        # optional, only if cloud is wanted
+langchain-openai           # the sole provider package; pin after checking resolver churn
+                           # against openai==2.53.0 and the pydantic pins
 ```
-`langchain-ollama` 1.1.0 resolves against existing pins with **zero resolver churn**. **Do not install the `langchain` meta-package** — its only draw is `create_agent`/`init_chat_model`, and a ~10-line factory is cheaper (V20).
+**Removed:** `ollama==0.6.2` leaves `requirements.txt` along with its "Both providers are retained" comment. **Do not install `langchain-ollama` or `langchain-anthropic`.** **Do not install the `langchain` meta-package** — its only draw is `create_agent`/`init_chat_model`, and with one provider there is nothing to switch between (V20).
 
 **Steps:**
 
-1. **Change the default model to a tools-capable one:** `llm_model: str = "llama3.1:8b"` in `app/config.py:92`. Run `ollama pull llama3.1:8b`. Verify capabilities include `tools` (V1).
-2. **Re-run the two ablations on the new model and record the results:**
+1. **Delete the Ollama path.** It is config-gated and unreachable at the default settings, and keeping it means every subsequent phase pays to maintain two code paths for one provider:
+   - `OllamaLLM` (`llm_service.py:147-326`, ~180 lines) and its 7 test functions in `tests/test_services/test_llm_service.py`
+   - `parse_keep_alive` (`:31`) and `llm_keep_alive` — *"Meaningless for a hosted API, which holds nothing for us"* (`config.py:147`)
+   - the `available()` TTL cache and `llm_availability_ttl_seconds` — *"The OpenAI provider answers availability from key presence and needs no cache"* (`config.py:151`)
+   - `warm()` (`:199`) — there is no hosted model to pre-load
+   - `llm_model = "llama3"` (`config.py:131`), the `"ollama"` literal in `llm_provider` (`:98` → `Literal["openai","none"]`), and `llm_model_in_use`'s ollama branch (`:227-228`)
+   - the commented-out `ollama` service and volume in `docker-compose.yaml`, `.env.example:62-65`, and the Ollama logic in `scripts/` (86 references — the largest single concentration)
+
+   `evaluation/` and `frontend/` contain **zero** Ollama references, so the blast radius is `app/`, `tests/`, `scripts/` and config files. **Note that §8's old claim — "271 → ~85 lines, keep `parse_keep_alive`, `available()`, `warm()`" — is wrong twice over:** the file is 679 lines, and three of those four are being deleted. Re-derive the target rather than trusting it.
+
+2. **Run the two outstanding ablations and record the results** (§4.2 — these were never run on the current model, and both flags are currently `True` without evidence):
    ```
    python -m evaluation.sweep --chunk-sizes 64 --ablate-rerank
    python -m evaluation.sweep --chunk-sizes 64 --ablate-analysis
    ```
-   Both `enable_reranking` and `enable_llm_query_analysis` were disabled on evidence from llama3 8B. They may flip. Whatever happens, write it down — this is a finding, not a chore.
-3. **Add a provider factory** in `app/services/llm_service.py`: `llm_provider: str = "ollama"` in `Settings`, dispatching to `ChatOllama` / `ChatOpenAI` / `ChatAnthropic`. Local stays the default so the README's no-cloud guarantee holds; cloud becomes one setting. If cloud is enabled, mirror the `enable_tracing` discipline — a logged warning that transcript excerpts are leaving the machine.
-4. **Build three model configurations** from that factory: `answer_model` (temperature 0.0), `audit_model` (0.0, used via structured output), `audit_resample` (temperature ≈0.3, the fallback).
+   Both were measured as harmful-or-neutral on llama3 8B and flipped on for `gpt-4o` in anticipation. They may or may not pay. Whatever happens, write it down — this is a finding, not a chore, and right now it is an open question the config comments admit to.
+3. **Instantiate `ChatOpenAI` directly.** No provider factory: with one provider it is indirection with no branch. Keep `llm_provider` only to select `"openai"` vs `"none"` (the degraded path). Preserve the `enable_tracing`-style discipline in the README — transcript excerpts leave the machine on every question, and that is now the default rather than an opt-in.
+4. **Build three model configurations:** `answer_model` (temperature 0.0), `audit_model` (0.0, used via structured output), `audit_resample` (temperature ≈0.3, the fallback). **Honour `openai_send_temperature`** (`config.py:123`) — newer models reject an explicit temperature and accept only their default, which the current client already handles by detecting the rejection.
 5. **Replace `structured()` behind the Phase 0 seam** with `with_structured_output(schema, method="json_schema", include_raw=True)`.
-   **Pass `method` explicitly.** The default may be tool-calling, which would silently move you off Ollama's native constrained decoding — a behaviour change disguised as a refactor. `method="json_schema"` is the same mechanism as the current `format=schema.model_json_schema()` (`:224`), so measured behaviour is preserved.
+   **Pass `method` explicitly.** The default may be tool-calling, which on OpenAI is a *different and non-strict* mechanism — a behaviour change disguised as a refactor. `method="json_schema"` is the same mechanism as the current `response_format={"type":"json_schema", …, "strict": true}` (`:506-513`).
+   **Verify what `langchain-openai` does with `strict_json_schema`'s job.** `strict_json_schema` / `_strictify` (`:63-116`) rewrites a Pydantic schema into the subset strict mode accepts, stripping 13 keys (`default`, `minLength`, `pattern`, `minimum`, `minItems`, …) and forcing `additionalProperties: false` with every property required. If `with_structured_output` does not perform an equivalent rewrite, schemas carrying field constraints will fail outright or silently degrade. Establish which, and pin it with a golden — this is the single most likely source of a Phase 2 regression.
 6. **Fix defect #2 with `with_fallbacks`, not `with_retry`** (V9):
    ```
    audit_model.with_structured_output(S, include_raw=True)
        .with_fallbacks([audit_resample.with_structured_output(S, include_raw=True)])
    ```
    Attempt 2 is now a genuinely different sample. Use `include_raw=True` for parse/validation failure and a trailing `.with_fallbacks([RunnableLambda(lambda _: None)])` for transport failure; `structured_or_none` returns `parsed or None`. ~15 lines replacing 38.
-7. **`NullLLM` → `UnavailableChatModel(BaseChatModel)`** (~25 lines): `_generate` returns `AIMessage(content="")`; override `with_structured_output` to return `RunnableLambda(lambda _: None)`. This keeps `generate.py:66-72` and `query_analysis.py:160` **completely untouched**, so ~14 degraded-path tests stay green with no edits. **Do not** use `ChatOllama(validate_model_on_init=True)` — it raises at construction and would kill boot when Ollama is down; the current design degrades instead.
-8. **Keep** `parse_keep_alive` (`:30` — the `time: missing unit in duration "-1"` incident), `available(refresh=False)` with its TTL cache (`/health` is polled ~1/s; an unreachable-but-not-refused Ollama otherwise blocks for the full timeout), `warm()` (`:125`, the ~10s 8B reload), and `get_llm()` (`:268`).
-9. **Delete from `app/services/tracing.py`:** `LLMCall` (`:128-161`), `llm_span` (`:188`), `_usage` (`:164`), `_timings` (`:177`) — ~105 lines that exist only because the client is not a Runnable. langchain-core traces `BaseChatModel` calls as `run_type="llm"` natively with `usage_metadata` populated.
-   **Verify first** that Ollama's ns durations (`prompt_eval_duration`, `eval_duration`) survive into `response_metadata`. If they do not, keep `_timings` as a ~25-line `BaseCallbackHandler.on_llm_end` — the prefill/decode split is what tells you where a slow answer went. Do not revive the span machinery around it.
-10. **Keep in `tracing.py`:** `configure()` (`:32`), `is_enabled()` (`:75`), `flush()` (`:87`, still needed for langsmith-sdk#457), `span()` (`:104`, still wrapping the 5 ingestion stages). The env-var popping at `:29,41-43,56-58` matters **more** after migration, not less: LangChain builds run trees on every invoke, so a stray `LANGSMITH_TRACING` now leaks every node and every prompt rather than a handful of explicit spans.
-11. **Migrate the test double.** `ScriptedLLM` (`tests/conftest.py:69`) → `RecordingFakeChat(BaseChatModel)` (V11 — LangChain fakes cannot do structured output):
+7. **`NullLLM` → `UnavailableChatModel(BaseChatModel)`** (~25 lines): `_generate` returns `AIMessage(content="")`; override `with_structured_output` to return `RunnableLambda(lambda _: None)`. This keeps `generate.py:66-72` and `query_analysis.py:160` **completely untouched**, so ~14 degraded-path tests stay green with no edits.
+   The degrade-don't-crash property is unchanged; only its trigger moves. Availability is now **key presence** rather than a reachability probe, so `UnavailableChatModel` is what you get with no `OPENAI_API_KEY`. **Boot must still succeed without a key** — a missing key is a degraded service, not a failed start.
+8. **Keep `get_llm()`** (`:644`) as the single construction seam. Everything else the original draft listed here — `parse_keep_alive`, the `available()` TTL cache, `warm()` — is deleted in step 1; see the note there.
+9. **Delete from `app/services/tracing.py`:** `LLMCall` (`:136`), `_usage` (`:176`), `_timings` (`:219`), `llm_span` (`:235`) — ~105 lines that exist only because the client is not a Runnable. langchain-core traces `BaseChatModel` calls as `run_type="llm"` natively with `usage_metadata` populated.
+   **`_timings` goes too, and the original reason for keeping it no longer applies.** That reason was Ollama's nanosecond `prompt_eval_duration` / `eval_duration`, whose prefill/decode split told you where a slow answer went. OpenAI reports token usage and no such split, so there is nothing to preserve. The replacement concern is **tokens and cost per call**, which langchain-core populates as `usage_metadata` for free. Do not revive the span machinery to hold it.
+10. **Keep in `tracing.py`:** `configure()` (`:32`), `is_enabled()` (`:79`), `flush()` (`:91`, still needed for langsmith-sdk#457), `span()` (`:113`, still wrapping the 5 ingestion stages). The env-var popping at `:28,42,61` matters **more** after migration, not less: LangChain builds run trees on every invoke, so a stray `LANGSMITH_TRACING` now leaks every node and every prompt rather than a handful of explicit spans.
+11. **Migrate the test double.** `ScriptedLLM` (`tests/conftest.py:79`) → `RecordingFakeChat(BaseChatModel)` (V11 — LangChain fakes cannot do structured output):
     - `_generate` → `ChatResult`, recording rendered messages
     - `_stream` → **must** yield `ChatGenerationChunk(message=AIMessageChunk(...))`; an `AIMessage` fails pydantic validation. Call `run_manager.on_llm_new_token`
     - override `with_structured_output`, keeping `schema.__name__` dispatch so one instance serves all four schemas in one graph run
     - expose back-compat `prompts` / `systems` properties derived from recorded calls, so ~30 existing assertions keep passing. Retire them in a later, separate commit
-    - **keep `label_every_excerpt` (`:111`)** regex-scraping the rendered human message. Its sensitivity to prompt format is a *feature* — it is the only thing that will notice if templating renumbers the excerpt list
-12. **Strengthen `never_trace_the_test_suite`** (`tests/conftest.py:15`): also pop `LANGSMITH_API_KEY` and assert `langsmith.utils.tracing_is_enabled() is False`. Add a test that a full graph invoke with `enable_tracing=False` constructs no `langsmith.Client` (monkeypatch it to raise).
-13. **Add one opt-in contract test** `@pytest.mark.requires_ollama`, deselected by default: a structured call returns an instance, and a deliberately unsatisfiable schema returns `None` rather than raising. This is the honest answer to fake drift.
+    - **keep `label_every_excerpt` (`:121`)** regex-scraping the rendered human message. Its sensitivity to prompt format is a *feature* — it is the only thing that will notice if templating renumbers the excerpt list
+12. **Strengthen the autouse network guard.** It is `never_call_anyone_from_the_test_suite` (`tests/conftest.py:16`) — **not** `never_trace_the_test_suite`, which does not exist and which an earlier draft of this document named. Also pop `LANGSMITH_API_KEY` and assert `langsmith.utils.tracing_is_enabled() is False`. Add a test that a full graph invoke with `enable_tracing=False` constructs no `langsmith.Client` (monkeypatch it to raise). With a hosted provider this fixture now guards **spend** as well as privacy: an escaped real client in a test run bills real money.
+13. **Add one opt-in contract test** `@pytest.mark.requires_openai`, deselected by default: a structured call returns an instance, and a deliberately unsatisfiable schema returns `None` rather than raising. This is the honest answer to fake drift — but unlike the local-Ollama version it originally described, it needs a real key and bills per call, so pin it to `gpt-4o-mini` and keep it to a handful of calls.
 
-**Rewrite:** `tests/test_services/test_llm_service.py` (7 tests against `OllamaLLM` internals die with the class) → ~5 tests on the surviving surface. In `tests/test_services/test_tracing.py`, the ~10 covering `configure`/`is_enabled`/`flush` survive; those importing `OllamaLLM`/`streaming_to` need repointing.
+**Rewrite:** `tests/test_services/test_llm_service.py` holds 7 test functions (11 collected, one is parametrized) against `OllamaLLM` internals — keep-alive encoding and the streaming sink. **All of them die with the class**; delete the file rather than porting it. `tests/test_services/test_openai_llm.py` is the surviving provider test file and grows the request-shape goldens. In `tests/test_services/test_tracing.py`, the ~10 covering `configure`/`is_enabled`/`flush` survive; those importing `OllamaLLM`/`streaming_to` need repointing.
 
-**Gate:** all Phase 0 goldens **byte-identical**; stubbed request shape still carries `format=<json schema>` with the same `temperature`/`num_ctx`/`keep_alive`; `structured_or_none` retry tests unchanged; **retrieval metrics exactly equal** — at default settings retrieval never touches the LLM, so any delta is a bug, which makes this the strongest and cheapest gate available; the opt-in real-model test passes.
+**Gate:** all Phase 0 goldens **byte-identical**; the stubbed request shape still carries `response_format` with `"strict": true`, the same `strict_json_schema()` rewrite, the same judging model, and the same `openai_send_temperature` behaviour — **not** the Ollama `format=`/`num_ctx`/`keep_alive` shape an earlier draft pinned, which would have passed while an OpenAI regression went through; `structured_or_none` retry tests unchanged, including the three no-retry guards from Phase 0 step 3; **retrieval metrics exactly equal** — at default settings retrieval never touches the LLM, so any delta is a bug, which makes this the strongest and cheapest gate available; `grep -rin "ollama\|llama" app/ tests/ scripts/` returns nothing; the opt-in real-model test passes.
 
-**Rollback:** `get_llm()` is the single seam. Keep `OllamaLLM` on a branch for one release.
+**Rollback:** `get_llm()` is the single seam. The deleted Ollama path stays recoverable from git history; do not keep it on a branch "for one release" — that was written when it was a live fallback, and it no longer is.
 
 ---
 
@@ -310,7 +485,7 @@ Ship **together with Phase 2** — otherwise the sink and `messages` mode coexis
 3. **Synthesize the `start` marker** from `(langgraph_node, langgraph_step)` changing. `langgraph_step` increments on the `bump_retry → generate` loop, so this is deterministic — no heuristics. This preserves the behaviour that a regenerated answer *replaces* rather than appends, which `frontend/app.py:218-219` depends on and `test_routes.py` asserts.
 4. **Use `chunk.text`, never `chunk.content`** — `.text` is a `TextAccessor` handling both `str` and content-block lists, and `output_version` defaults from an env var, so content shape is not under your control.
 5. Filter the trailing empty-content chunk.
-6. Delete `_token_sink` (`llm_service.py:27`), `streaming_to` (`:43`), and the fake's sink code (`conftest.py:90-98`).
+6. Delete `_token_sink` (`llm_service.py:28`), `streaming_to` (`:118`), and the fake's sink code (`conftest.py:102-104`).
 
 **Gate:** SSE goldens green plus four new pins — (a) no token event carries text from a non-`generate` model call, (b) exactly one `start` per generate attempt on a forced regeneration, (c) no empty token events, (d) the error path emits `error` then terminates. **Plus:** two simultaneous streams do not interleave tokens. The old thread+ContextVar design was thread-safe by construction; the new one must be request-safe by design. First-token latency not worse.
 
@@ -327,12 +502,13 @@ Ship **together with Phase 2** — otherwise the sink and `messages` mode coexis
 1. **`VoxEmbeddings(Embeddings)`** (~25 lines) delegating to `Embedder.encode`: `embed_documents(texts)` → `.tolist()`, `embed_query(text)` → `[0].tolist()`.
    `Embedder` **stays** the implementation — `.tokenizer` (`embed.py:45-49`, borrowed by both the chunker and `count_tokens` at `query_graph.py:129`), `.dimension`, `.max_input_tokens` and `assert_within_input_limit()` (the 254→255 guard) have no `Embeddings` equivalent. And `Embeddings` returns `list[list[float]]`, forcing a numpy round-trip, so **`ingestion.py:94` keeps calling `encode_chunks()` directly.** The wrapper exists for the retriever/query side only.
    *Honest note: this buys nothing functional on its own. Do it because the retriever needs it.*
-2. **`BookRetriever(BaseRetriever)`** (~45 lines). `_get_relevant_documents(query, *, run_manager, until_chapter=0, until_time_seconds=0.0)` calls `BookIndex.search` **unchanged**, then maps `SearchHit → Document(page_content=chunk.text, metadata={chapter_id, start_time, end_time, chunk_index, token_count, score, position})`.
-   **How the cutoff arrives:** declared per-call kwargs. Verified to work because declaring the params sets `_expects_other_args` in `__init_subclass__` — **but they are silently dropped when the retriever is embedded in a chain.** That is acceptable here because the call site (`faiss_search`) is direct, and it keeps `BookIndex.search`'s signature the single source of truth. Add a comment noting core's own "V1 retriever broke the interface" caveat and the removal risk. Documented fallback if that ever bites: `configurable_fields()`, which survives chains by reading `config["configurable"]`.
-   **Book identity** comes from a `Services.retriever_for(book_id)` factory mirroring `index_for`'s LRU (`deps.py:87-115`). Book per retriever, progress per call.
+2. **`ContentRetriever(BaseRetriever)`** (~45 lines; `BookRetriever` before Phase 0.5 renamed it). `_get_relevant_documents(query, *, run_manager, until_chapter=0, until_time_seconds=0.0)` calls `ContentIndex.search` **unchanged**, then maps `SearchHit → Document(page_content=chunk.text, metadata={chapter_id, start_time, end_time, chunk_index, token_count, score, position})`.
+   **How the cutoff arrives:** declared per-call kwargs. Verified to work because declaring the params sets `_expects_other_args` in `__init_subclass__` — **but they are silently dropped when the retriever is embedded in a chain.** That is acceptable here because the call site (`faiss_search`) is direct, and it keeps `ContentIndex.search`'s signature the single source of truth. Add a comment noting core's own "V1 retriever broke the interface" caveat and the removal risk. Documented fallback if that ever bites: `configurable_fields()`, which survives chains by reading `config["configurable"]`.
+   **Note the failure mode this shares with Phase 7:** a silently-dropped kwarg here means the retriever searches with *no* cutoff. Passing the raw bounds rather than a computed cutoff is what keeps that a retrieval-breadth bug instead of a spoiler leak — `permitted_selector` still runs inside `ContentIndex.search` either way. Do not "simplify" by passing a precomputed selector.
+   **Content identity** comes from a `Services.retriever_for(content_id)` factory mirroring `index_for`'s LRU (`deps.py:87-115`). One content item per retriever, progress per call.
 3. Rewrite the `faiss_search` node body to `retriever.invoke(search_query, until_chapter=..., until_time_seconds=...)` plus a `doc_to_dict` mirroring the existing `hit_to_dict` (`faiss_search.py:35`). **State keeps plain dicts** — the checkpoint-serialisability rule at `faiss_search.py:14-18` survives verbatim.
 
-**Gate:** **bit-identical vectors** (`np.array_equal` old vs new over the 41-segment fixture); FAISS scores equal to 1e-6; identical `(position, score)` lists for all 12 questions × the full spoiler grid; `IDSelectorRange` still present at `faiss_service.py:73`; spoiler-leak grid green. Watch for a wrapper adding `normalize_embeddings` or a query-instruction prefix, and for distance-vs-similarity sign conventions — `IndexFlatIP` scores are unnormalised inner products. **No acceptable delta:** a change here invalidates every index on disk.
+**Gate:** **bit-identical vectors** (`np.array_equal` old vs new over the 41-segment fixture); FAISS scores equal to 1e-6; identical `(position, score)` lists for all 12 questions × the full spoiler grid, in every `progress_mode`; the in-scan selector still built inside `ContentIndex.search` (`faiss_service.py:73` for the `linear` range); spoiler-leak grid green. Watch for a wrapper adding `normalize_embeddings` or a query-instruction prefix, and for distance-vs-similarity sign conventions — `IndexFlatIP` scores are unnormalised inner products. **No acceptable delta:** a change here invalidates every index on disk.
 
 ---
 
@@ -340,7 +516,7 @@ Ship **together with Phase 2** — otherwise the sink and `messages` mode coexis
 
 **Goal:** prompts become inspectable, partial-able objects rendered as their own LangSmith runs.
 
-**Four sites:** `generate.py:29` (`build_prompt`), `self_check.py:19` (`SYSTEM_PROMPT` + body), `relevance_score.py:78` (`build_prompt`), `query_analysis.py` (`LLM_SYSTEM_PROMPT`).
+**Four sites:** `generate.py:29` (`build_prompt`), `self_check.py:25` (`SYSTEM_PROMPT` + body), `relevance_score.py:78` (`build_prompt`), `query_analysis.py:112` (`LLM_SYSTEM_PROMPT`).
 
 **Steps:**
 
@@ -368,17 +544,17 @@ Use `AsyncSqliteSaver` (the endpoint is async after Phase 1). **`MemorySaver` is
 **Steps:**
 
 1. **`build_query_graph(..., checkpointer=None)`** → `compile(checkpointer=checkpointer)`. **The `None` default is load-bearing** (V2): `conftest.py`'s `query_graph`, `answering_graph`, `late_start_graph` fixtures and ~20 tests call `graph.invoke(new_query_state(...))` bare and must keep working. Only `deps.py:84` passes a saver; only `routes.py` passes `configurable.thread_id`.
-2. **A separate database:** add `checkpoint_path: Path = PROJECT_ROOT / "data" / "conversations.db"` to `Settings`. **Not `settings.database_path`** — `MetadataStore.connect()` (`metadata_service.py:72-86`) opens short-lived connections with `timeout=30.0` and **no WAL**, so a long-lived checkpointer write transaction would make ingestion writes block 30s and then fail. Different lifecycle (prunable), different access pattern, no forced WAL migration on the source-of-truth DB.
-3. **`thread_id = f"{book_id}:{session_id}"`** — namespace by book, because a conversation is scoped to a book and the same session asking about a second book must not inherit the first book's history. `session_id` already exists at `models.py:68`, `states.py:25` and `routes.py:365`.
+2. **A separate database:** add `checkpoint_path: Path = PROJECT_ROOT / "data" / "conversations.db"` to `Settings`. **Not `settings.database_path`** — `MetadataStore.connect()` (`metadata_service.py:74-88`) opens short-lived connections with `timeout=30.0` and **no WAL**, so a long-lived checkpointer write transaction would make ingestion writes block 30s and then fail. Different lifecycle (prunable), different access pattern, no forced WAL migration on the source-of-truth DB.
+3. **`thread_id = f"{content_id}:{session_id}"`** — namespace by content item, because a conversation is scoped to one recording and the same session asking about a second must not inherit the first one's history. `session_id` already exists at `models.py:68`, `states.py:25` and `routes.py:365`.
 4. **One new state key** in `app/graphs/states.py`: `messages: Annotated[list[AnyMessage], add_messages]`. It does **not** replace `query`/`answer` — those are this-turn scalars read by ~300 tests and both API models, while `messages` is append-only history. Wire in 3 lines: append `HumanMessage(query)` at turn start, `AIMessage(answer)` on accept / in `disclaim` / in `no_content`. **Cap it** with `trim_messages` or last-N-turns or checkpointed state grows without bound.
 5. **Turn-scope discipline — the subtlest part of this plan** (V3, V4). In `states.py`:
    - `TURN_SCOPED: tuple[str, ...]` and `CONVERSATION_SCOPED: tuple[str, ...]`
    - `new_turn_state()` explicitly resets every turn-scoped key, wrapping the two reducer keys (`errors`, `requery_history`) in `langgraph.types.Overwrite([])`
-   - **A test asserting `set(get_type_hints(QueryState)) == set(TURN_SCOPED) | set(CONVERSATION_SCOPED)`**, so a newly added state key *cannot* be added without classifying it. Same discipline as `assert_retrieval_order` (`faiss_service.py:109`) and the behavioural reducer test at `test_query_graph.py:22` — make the invariant fail loudly at test time rather than silently at runtime
+   - **A test asserting `set(get_type_hints(QueryState)) == set(TURN_SCOPED) | set(CONVERSATION_SCOPED)`**, so a newly added state key *cannot* be added without classifying it. Same discipline as `assert_retrieval_order` (`faiss_service.py:109`) and the behavioural reducer test `test_errors_actually_accumulate_across_nodes` (`test_query_graph.py:25`) — make the invariant fail loudly at test time rather than silently at runtime
    - A test running two turns on one `thread_id` asserting turn 2's `warnings` do not contain turn 1's
 6. **`contextualise_query` node** between `START` and `analyse_query`, resolving "what happened to him?":
    - **Deterministic pre-filter first.** Only call the model when history is non-empty *and* the query looks anaphoric (standalone/leading pronouns with no proper noun present, or query < 5 tokens). Rewriting a query that needs no rewriting is how you break a working retrieval path — and `query_analysis.py:88` already establishes that regexes earn their place here
-   - **Structured rewrite with `reason` declared first**: `StandaloneQuery(reason: str, standalone_query: str, referents: list[str])`. Constrained decoding emits fields in declaration order, so reasoning precedes the answer rather than rationalising it — the documented trick at `query_analysis.py:150-152`
+   - **Structured rewrite with `reason` declared first**: `StandaloneQuery(reason: str, standalone_query: str, referents: list[str])`. Constrained decoding emits fields in declaration order, so reasoning precedes the answer rather than rationalising it — the documented trick at `query_analysis.py:133-136`
    - **Writes `search_query`, never `query`.** Identical invariant to `requery.py:29-33`: `generate` must answer the question actually asked. `test_requery_searches_the_rewrite_but_answers_the_original_question` is the template for the new test
    - **Verify the rewrite in code, extractively.** Reject it (fall back to the original) if it introduces a proper noun appearing in neither the history nor the original query. ~10 lines, deterministic, same falsifiability pattern as `verify()` (`relevance_score.py:68`) and `check_grounding`'s verbatim-quote check. Without it, the model will invent a character name into the search query and you get confident, well-cited, wrong retrieval
    - Feed it **only the last N=2 turns** as (question, answer-first-sentence) pairs. Not the transcript, not the retrieved chunks
@@ -386,7 +562,7 @@ Use `AsyncSqliteSaver` (the endpoint is async after Phase 1). **`MemorySaver` is
    - store `until_chapter`/`until_time_seconds` **per turn** and **drop history turns whose progress exceeds the current request's**
    - draw the referent whitelist in step 6 only from permitted history
 8. **Flag it:** `enable_query_contextualisation: bool = False` until measured. Add multi-turn question pairs to the eval dataset so it ships exactly as reranking did.
-9. **Tripwire edits:** prepend `contextualise_query` to the two exact-order lists (`test_query_graph.py:170-181` and `:254-261`) **in the same commit as the node**. Node-set (subset) and back-edge-count tests need no change. Make the node **always present but disabled by default**, matching the existing `score_relevance`/`self_check` pattern; add an assertion that with the flag off it is a pass-through and `search_query == query` on turn 1, so the default configuration's cost stays pinned.
+9. **Tripwire edits:** prepend `contextualise_query` to the visit-order lists in **`test_streaming_yields_one_update_per_node`** (`test_query_graph.py:175-186`) and **`test_empty_branch_skips_assembly_and_generation`** (`:259-266`), **in the same commit as the node**. Identify them by name — an earlier draft of this document gave line ranges that landed on two unrelated behavioural tests, which would have left both real tripwires armed and failing while two tests that assert nothing about shape were edited instead. Node-set (subset) and back-edge-count tests need no change. Make the node **always present but disabled by default**, matching the existing `score_relevance`/`self_check` wiring pattern; add an assertion that with the flag off it is a pass-through and `search_query == query` on turn 1, so the default configuration's cost stays pinned.
 10. **README:** checkpoints persist questions and answers containing transcript excerpts to local disk indefinitely. This deserves the same treatment as the existing tracing paragraph, plus a retention/prune story and a default-off flag.
 
 **Gate:** single-turn behaviour identical with no `thread_id`; turn 2's `warnings` do not contain turn 1's; a turn-2 cutoff is applied to turn 2 (a listener who rewinds is not served turn-1 context); spoiler-leak grid re-run with a `thread_id` present; message growth bounded.
@@ -397,7 +573,9 @@ Use `AsyncSqliteSaver` (the endpoint is async after Phase 1). **`MemorySaver` is
 
 **Goal:** the production requirement — model-driven retrieval, with the spoiler guarantee provably intact.
 
-Use **`ToolNode` + `tools_condition`** driven by the Phase 2 chat model. **Not `create_react_agent`** — its LangChain 1.x home is `langchain.agents.create_agent`, needing the extra `langchain` dependency, and a second chat-model instance risks diverging from the Phase 2 factory's tracing/streaming configuration.
+Use **`ToolNode`** driven by the Phase 2 chat model. **Not `create_react_agent`** — its LangChain 1.x home is `langchain.agents.create_agent`, needing the extra `langchain` dependency, and a second chat-model instance risks diverging from Phase 2's tracing/streaming configuration.
+
+**`gpt-4o` is the model, so this phase has no model prerequisite** and the original draft's premise — that an 8B model choosing control flow is the central risk — no longer applies. The remaining risks are spend and unbounded loops, both addressed below.
 
 ```
 START → agent ⇄ tools → ... → spoiler_postcondition → END
@@ -405,23 +583,39 @@ START → agent ⇄ tools → ... → spoiler_postcondition → END
 
 Tools: `search_transcript(query, top_k)`, `look_up_chapter(n)`, `get_listener_progress()`.
 
+**Define them with `@tool(response_format="content_and_artifact")`, returning `(rendered_text, [chunk_dict, …])`** where each dict carries `position` (already on every hit, `faiss_search.py:35`). V26 verifies the string reaches the model and the structured list does not; V27 that it is recoverable from final state; V28 that it survives checkpointing. This is not decoration — layer 4 and the evaluation harness both depend on it, for reasons given below.
+
 **The spoiler cutoff must be unbypassable. Four layers, all required:**
 
-1. **Never a tool argument.** No tool signature mentions the cutoff, so it can never appear in model-generated JSON. Use `ToolRuntime` (V22): a parameter typed `runtime: ToolRuntime` is stripped from the schema shown to the model.
-2. **In `runtime.context`, not state.** `StateGraph(QueryState, context_schema=ListenerScope)` with a **frozen** dataclass, passed as `invoke(state, context=ListenerScope(...))`. Context is run-scoped and immutable; state is writable by any node and, in a messages-carrying agent, indirectly influenced by model output. `InjectedState` would put the security boundary in a mutable channel. `InjectedStore` is wrong — the cutoff is per-request, not persisted.
-3. **Enforcement stays in `BookIndex.search`**, which computes `permitted_cutoff` **itself** from raw bounds (`faiss_service.py:57-83`). **Never add an overload accepting a caller-supplied cutoff.** Note the existing pipeline already has this property: `faiss_search` passes the raw bounds through (`faiss_search.py:24-30`) and does *not* use the `permitted_cutoff` that `spoiler_filter` wrote — that value is informational. Preserve that. `look_up_chapter` must clamp to `min(n, scope.until_chapter or n)` **and return the clamped value in the tool result**, so the model cannot narrate a chapter it was not given.
-4. **`spoiler_postcondition` from Phase 0** as the terminal assertion. It raises rather than returning a leaked answer.
+1. **Never a tool argument.** No tool signature mentions the cutoff, so it can never appear in model-generated JSON. Use `ToolRuntime`: a parameter typed `runtime: ToolRuntime` is stripped from the schema shown to the model — V25 confirms a tool declaring `(n, runtime)` reports `args == ['n']`.
+2. **In `runtime.context`, not state.** `StateGraph(QueryState, context_schema=ListenerScope)` with a **frozen** dataclass, passed as `invoke(state, context=ListenerScope(...))`. Context is run-scoped and immutable; state is writable by any node and, in a messages-carrying agent, indirectly influenced by model output. `InjectedState` would put the security boundary in a mutable channel. `InjectedStore` is wrong — the cutoff is per-request, not persisted. After Phase 0.5 `ListenerScope` also carries `progress_mode`, and for `episodic` a per-chapter map rather than a single bound.
+3. **Enforcement stays in `ContentIndex.search`**, which computes `permitted_selector` **itself** from raw bounds (`faiss_service.py:57-83`). **Never add an overload accepting a caller-supplied cutoff or selector.** Note the existing pipeline already has this property: `faiss_search` passes the raw bounds through (`faiss_search.py:24-30`) and does *not* use the `permitted_cutoff` that `spoiler_filter` wrote — that value is informational. Preserve that. `look_up_chapter` must clamp to `min(n, scope.until_chapter or n)` **and return the clamped value in the tool result**, so the model cannot narrate a chapter it was not given.
+4. **`spoiler_postcondition` from Phase 0** as the terminal assertion, raising rather than returning a leaked answer.
+   **This layer does not work unless step 4 is extended, and the reason is easy to miss.** Phase 0 defines the check over `context_chunks`, which `context_assembly` writes — and the agent path never runs `context_assembly`. Its evidence lives in `ToolMessage`s instead. As written, layer 4 would assert over an empty list on precisely the path it exists to guard, and pass. **Extend the caller to walk `messages` for `ToolMessage.artifact` and check those dicts too** (V26–V28). Add a test that deliberately returns an out-of-range `position` from a tool and asserts `SpoilerLeak` is raised — a layer that has never been seen to fail is not known to work.
+
+**Bound the loop — `tools_condition` will not do it for you.**
+
+`tools_condition` routes purely on whether the last message carries `tool_calls`; it has **no budget concept**. With V18's recursion limit of 10007, an agent that keeps searching is bounded only by wall clock and spend. This is the same failure `route_on_context` was written to prevent (`query_graph.py:45-47`: *"Retry budget is checked before the chunk count so an exhausted loop always terminates"*), and the answer is the same shape:
+
+- add `tool_calls_used: int` to state, incremented by the tool node
+- replace `tools_condition` with a **budget-first router** mirroring `route_on_context` — check the budget before inspecting `tool_calls`
+- add `max_tool_calls: int` to `Settings`, commented in house style
+- **at budget, route to `disclaim` or `no_content`, never bare `END`.** A budget-exhausted agent must degrade the way the requery loop does, not return an answer that skipped its guards
+- test it the way the requery cycle is tested, by traversal counts (`test_requery_loop_runs_and_terminates`, `test_query_graph.py:189-210`)
+
+**Move `no_tool_call_rate` rather than only measuring it.** A model answering from parametric memory instead of searching is the failure this metric names. The deterministic mitigation, consistent with a codebase where a regex beat LLM classification: **force the first hop** with `bind_tools(..., tool_choice=...)`, so the agent cannot answer without searching at least once. `no_tool_call_rate` then measures second-and-later hops, which is the interesting number. `tool_choice` is supported on `ChatOpenAI`; with the Ollama path deleted there is no second provider to verify against.
 
 **Measurement, following the established pattern:**
 
 - `enable_agentic_retrieval: bool = False` in `Settings`, commented in house style
 - `EvalConfig.retrieval_mode: Literal["fixed", "agent"] = "fixed"`, joining `label()` and `pair_by`'s key tuple (`sweep.py:196-206`)
 - `--ablate-agentic` → `axes["retrieval_mode"] = ["fixed", "agent"]`
-- `evaluate_question` takes a `retriever(question, index, scope)`. For `"agent"`, define the ranking as **the union of chunks its `search_transcript` calls returned, in first-seen order, deduped by `chunk_index`** — so hit@k / MRR / nDCG are computed on comparable objects
+- `evaluate_question` takes a `retriever(question, index, scope)`. For `"agent"`, define the ranking as **the union of chunks its `search_transcript` calls returned, in first-seen order, deduped by `chunk_index`** — so hit@k / MRR / nDCG are computed on comparable objects. **Read this from `ToolMessage.artifact`, not by re-parsing the rendered tool output** — that is the second reason for `response_format="content_and_artifact"`, and it means the ranking is exact rather than recovered from a formatted string
 - **Report `mean_chunks_seen` beside every score.** An agent making 3 calls sees more chunks, so recall@10 flatters it. Same discipline as reporting `random_hit_at_k` beside `hit@k`
-- New agent-only metrics: `tool_call_validity_rate`, `mean_tool_calls`, and **`no_tool_call_rate`** — a model answering from parametric memory instead of searching produces a fluent, uncited, ungrounded answer about a book it half-remembers, which is exactly what `no_content` and the citation system exist to prevent. **This number should decide whether the agent ships default-on.**
+- New agent-only metrics: `tool_call_validity_rate`, `mean_tool_calls`, and **`no_tool_call_rate`** — a model answering from parametric memory instead of searching produces a fluent, uncited, ungrounded answer about a recording it half-remembers, which is exactly what `no_content` and the citation system exist to prevent. **This number should decide whether the agent ships default-on**, and `tool_choice` forcing (above) is the lever that moves it
+- **Cost is a first-class axis here.** An agent multiplies calls per question against a paid API. Report tokens and calls per query beside every quality score; a retrieval gain bought at 4× spend is a finding, not a win
 
-**Gate:** the spoiler-leak grid must pass **through the agent path**; `citation_validity == 1.00`; `no_tool_call_rate` recorded; a cost gate on model calls and tokens per query; the §4.3 back-edge budget invariant holds. Default stays off until the ablation justifies otherwise.
+**Gate:** the spoiler-leak grid must pass **through the agent path**, in every `progress_mode`, including the deliberate out-of-range-`position` test that proves layer 4 actually fires; `citation_validity == 1.00`; `no_tool_call_rate` recorded; a cost gate on model calls and tokens per query; the tool-call budget terminates the loop and routes to a degraded terminal rather than `END`. Default stays off until the ablation justifies otherwise.
 
 ---
 
@@ -434,7 +628,7 @@ Tools: `search_transcript(query, top_k)`, `look_up_chapter(n)`, `get_listener_pr
 Inside `_transcribe_all` (`app/services/ingestion.py:140-204`), persist each file's transcript as it completes:
 
 ```
-data/transcripts/{book_id}/{filename}.{transcript_model}.json
+data/transcripts/{content_id}/{filename}.{transcript_model}.json
 ```
 
 Key on `(filename, size, mtime, transcript_model)`. `transcript_model` (`transcribe.py:104-113`) already encodes the decoding mode — `faster-whisper-base-batched8` vs `faster-whisper-base` — so a `fast=true` re-run **correctly misses** the cache, which matters because the repo is explicit that a book ingested one way is not interchangeable with the other. Size + mtime catch a re-uploaded file.
@@ -457,13 +651,14 @@ START
 
 **Be honest in the new docstring about why this is a graph.** The routing is thin — one conditional edge, no loops. The justification is **resumability and per-stage testability**, not routing. Say so explicitly, or someone will delete it in six months citing the old docstring at `ingestion.py:53-56` ("A graph earns its ceremony through conditional routing and loops"), which was right on its own terms.
 
-Also worth noting: `app/services/ingestion.py` has **no dedicated test file** today — its only coverage is 3 tests smuggled into `tests/test_nodes/test_transcription.py` (`:290`, `:342`, `:373`). The query graph has 30 tests because its nodes are independently callable closures. This rewrite gives the least-tested module in the app the same property.
+Also worth noting: `app/services/ingestion.py` has **no dedicated test file** today — its only coverage is 3 tests smuggled into `tests/test_nodes/test_transcription.py` (`:290`, `:342`, `:373`). The query graph has 27 tests because its nodes are independently callable closures. This rewrite gives the least-tested module in the app the same property.
 
 **Required design points:**
 
 - **`config={"max_concurrency": settings.whisper_parallel_files}`** (V17). Without it a 12-file book launches 12 concurrent decodes on the default `min(32, cpu+4)` pool, destroying the measured finding at `config.py:100-112` (four files at two threads was 1.44x faster; two files at four threads was *slower than sequential*). **Add a test asserting the cap is passed** — losing it is a silent 1.44x regression plus CPU thrash on a machine also answering questions. `whisper_num_workers` must keep matching (`config.py:112-114`) or CTranslate2 serialises the calls.
 - **Per-file isolation is an in-node `try/except`** (V15), appending to a `failed_files` reducer channel.
-- **Any failure → `halt_for_resume`; index nothing.** A partial book is a **spoiler bug**, and this is subtle enough to spell out: `assemble_book` (`chapter_detect.py:60-72`) offsets each part by the cumulative duration of the parts *it was given*. Drop chapter 11 and chapter 12's book-absolute times shift ~1 hour **earlier**. `assert_retrieval_order` still passes (both keys still increase), so **nothing raises** — and a listener genuinely at 10:00:00 gets a cutoff computed against a compressed timeline, which **over-includes** and surfaces content they have not heard. There is no duration probe anywhere in the repo (no ffprobe/ffmpeg/mutagen/soundfile/librosa) to repair the offset; duration comes only from a completed decode. **The user-visible feature is a Resume button, not a partial book.** (If partial success is ever wanted, the only safe case is a *trailing run* of failed files, since dropping a suffix shifts nothing. Gate on `failed_chapter_ids == the last k chapter ids`. Write it down; do not build it now.)
+- **Any failure → `halt_for_resume`; index nothing.** A partial ingestion is a **spoiler bug** under `linear`, and this is subtle enough to spell out: `assemble_content` (`chapter_detect.py:60-72`) offsets each part by the cumulative duration of the parts *it was given*. Drop chapter 11 and chapter 12's content-absolute times shift ~1 hour **earlier**. `assert_retrieval_order` still passes (both keys still increase), so **nothing raises** — and a listener genuinely at 10:00:00 gets a cutoff computed against a compressed timeline, which **over-includes** and surfaces content they have not heard. There is no duration probe anywhere in the repo (no ffprobe/ffmpeg/mutagen/soundfile/librosa) to repair the offset; duration comes only from a completed decode. **The user-visible feature is a Resume button, not a partial ingestion.** (If partial success is ever wanted, the only safe case is a *trailing run* of failed files, since dropping a suffix shifts nothing. Gate on `failed_chapter_ids == the last k chapter ids`. Write it down; do not build it now.)
+  **Under `episodic` this hazard does not exist** — timelines are per-chapter and never cumulative, so a missing episode shifts nothing (Phase 0.5 §3). Halting is still the right default for a uniform user experience, but the *reason* is completeness rather than safety, and the halt could legitimately be relaxed for episodic content later. Do not let a reader conclude the rule is arbitrary for one mode and load-bearing for the other without saying which is which.
 - **Keep transcripts and vectors out of state** — carry paths (V23). Checkpoints stay small, and the transcript cache and the checkpointer become the same substrate. Reconstruct `Transcript`/`BookPart` at the fan-in.
 - **The fan-in asserts completeness, not just order.** `len(transcripts) == len(planned_files)` and the chapter-id set matches the plan. Sort by `chapter_id` for determinism. *Correction to the current code's comment:* `_transcribe_all`'s docstring claims reordering is needed because "chapter ids drive the spoiler filter", but `assemble_book` already sorts internally (`chapter_detect.py:69`) — the timeline is safe regardless of arrival order. What actually depends on ordering is `parts[0].transcript.model` (`ingestion.py:99`) and warning order. Sort for determinism and reporting; assert completeness for correctness.
 - **Progress via `stream_mode=["updates","custom"]`** with `get_stream_writer()`, replacing the `on_stage(stage, detail)` callback (`ingestion.py:22`). This gives structured per-file payloads instead of a formatted string, and no callback threaded through every function. It makes `JobRecord.progress` (`job_service.py:53-64`) stop being "coarse by design" — 3-of-12-files becomes expressible.
@@ -520,20 +715,55 @@ Also worth noting: `app/services/ingestion.py` has **no dedicated test file** to
 
 ---
 
+### Phase 10 — VoxSearch as an MCP server
+
+**Goal:** the Phase 7 tools stop being internal to one app. Exposed over MCP, any client — Claude Desktop, Claude Code, another agent — can query the library. This is the difference between *the app has an agent* and *the library is a capability*.
+
+Depends on Phase 7 (it reuses those tool definitions verbatim), independent of Phases 8 and 9.
+
+**Direction matters.** This exposes VoxSearch *as* a server. Consuming external MCP servers as agent tools is **declined** in §5, for a reason that is not symmetric: outbound content has no transcript anchor, so no existing guard can see it.
+
+**Dependencies:** the `mcp` SDK, not currently installed. **Everything about the mount mechanism below is unverified** — check it at execution time and pin only after confirming no resolver churn against `fastapi` and the `pydantic` pins.
+
+**Steps:**
+
+1. **Mount on the existing FastAPI app; do not run a separate stdio process.** `Services` (`app/api/deps.py:87-115`) holds an LRU of loaded indices. A stdio server would re-load FAISS in a second process, duplicating memory and missing that cache entirely.
+2. **Expose four tools:** the three from Phase 7, plus `list_content` — an external client cannot know `content_id`s, and without discovery the server is unusable.
+3. **The four layers survive with exactly one substitution.** Do not treat this as a new security design; treat it as the same one with a different cutoff source:
+
+   | Layer | Phase 7 | Phase 10 |
+   |---|---|---|
+   | 1. Never a tool argument | `ToolRuntime` strips it (V25) | **Unchanged, and more important** — the client is an LLM you do not control |
+   | 2. Cutoff source | `runtime.context`, frozen dataclass | No in-process graph. **The server reads listener progress from `metadata_service` for the requested `content_id`** — which is where §5 already says progress belongs |
+   | 3. Enforcement | `ContentIndex.search` computes it itself | **Unchanged.** `permitted_selector`, from raw bounds. Never a caller-supplied cutoff |
+   | 4. Postcondition | `spoiler_postcondition` before `END` | Same predicate, asserted on every response **before it leaves the process** |
+
+4. **Prerequisite to confirm first:** layer 2 requires listener progress to exist in `metadata_service` as a readable table. If it does not yet, that is Phase 10's first step, not an assumption.
+5. **`enable_mcp_server: bool = False`**, with a logged warning, mirroring `enable_tracing`'s discipline (`config.py:177-185`). Be accurate about what is new: `llm_provider = "openai"` already means transcript excerpts leave the machine on every question, so this is not a new *class* of exposure. It **is** a new kind of consumer — an MCP client pulls arbitrary transcript text on demand, where the answer path returns bounded, cited excerpts shaped by the pipeline.
+6. **Bind to localhost by default and require a token.** Mounted on the HTTP app, the server is otherwise reachable by anything that can reach the port, and it reads a private library.
+7. **`tests/test_mcp/`:** run Phase 0's spoiler-leak grid **through the MCP tool surface** in every `progress_mode`, exactly as Phase 7's gate does for the agent path. Add a **static assertion over the exposed schemas that none contains a cutoff-shaped field** — cheap, and it catches the worst available regression before it can ship.
+
+**Gate:** spoiler-leak grid green through the MCP surface in all three progress modes; no exposed tool schema mentions a cutoff; the server is off by default; no unauthenticated path reaches transcript text.
+
+---
+
 ## 7. Verification
 
 ### Commands
 
 ```bash
-.venv/bin/python -m pytest -q                                    # 349 baseline; must stay green
+.venv/bin/python -m pytest -q                                    # 392 baseline; must stay green
 .venv/bin/python -m pytest tests/test_characterization -q
 .venv/bin/python -m pytest tests/test_safety -q
-.venv/bin/python -m pytest -m requires_ollama -q                 # opt-in, needs Ollama
+.venv/bin/python -m pytest tests/test_mcp -q                     # Phase 10
+.venv/bin/python -m pytest -m requires_openai -q                 # opt-in; needs a key and BILLS
 python -m evaluation.sweep --chunk-sizes 254 --failures
-python -m evaluation.sweep --chunk-sizes 64 --ablate-rerank      # re-run after Phase 2
-python -m evaluation.sweep --chunk-sizes 64 --ablate-analysis    # re-run after Phase 2
+python -m evaluation.sweep --chunk-sizes 64 --ablate-rerank      # outstanding; see §4.2
+python -m evaluation.sweep --chunk-sizes 64 --ablate-analysis    # outstanding; see §4.2
 python -m evaluation.sweep --chunk-sizes 64 --ablate-agentic     # Phase 7
 ```
+
+**Every command above that touches the LLM now costs money.** The suite itself does not — it runs against the recording fake and must stay that way, which is what the autouse `never_call_anyone_from_the_test_suite` fixture (`tests/conftest.py:16`) enforces.
 
 ### Statistical honesty — read before interpreting any number
 
@@ -562,38 +792,52 @@ Every gate is built from three ingredients, in descending order of power:
 
 | File | Role in this migration |
 |---|---|
-| `app/services/llm_service.py` | 271 → ~85 lines. `OllamaLLM` / `structured()` / ContextVar sink → provider factory + `ChatOllama` + `structured_or_none` + `UnavailableChatModel`. **Keep** `parse_keep_alive`, `available()`, `warm()`, `get_llm()` |
-| `app/api/routes.py` | `ask_stream` (`:401-471`) goes async; `final.update` (`:443`) is defect #1; the thread (`:456`) and `streaming_to` (`:436`) disappear; `thread_id` lands in `graph_config` (`:352`) |
-| `app/graphs/states.py` | `messages` + `add_messages`; the `TURN_SCOPED`/`CONVERSATION_SCOPED` split with `Overwrite([])` that prevents cross-turn leakage |
-| `app/graphs/query_graph.py` | Gains `checkpointer=None` (**must** default to None, V2), `spoiler_postcondition` (Phase 0) and `contextualise_query` (Phase 6). Stale comment at `:45-47` |
-| `app/services/tracing.py` | 248 → ~110 lines. Delete `LLMCall`/`llm_span`/`_usage`/`_timings` and the thread-hop helpers. **Keep** `configure()`'s env-var discipline — it matters more after migration |
-| `app/services/faiss_service.py` | `BookIndex.search` (`:57-85`) is the **single** spoiler enforcement point. Nothing may pass it a caller-supplied cutoff |
+| `app/services/llm_service.py` | **679 lines today.** `OllamaLLM` (`:147-326`) deleted outright; `OpenAILLM.structured` (`:498`) → `ChatOpenAI` + `with_structured_output` behind `structured_or_none`; `NullLLM` → `UnavailableChatModel`; ContextVar sink deleted in Phase 3. **Keep `get_llm()` (`:644`) and `strict_json_schema`/`_strictify` (`:63-116`) — or prove `langchain-openai` replaces the latter.** Re-derive the line target; the original draft's "271 → ~85" predates the OpenAI provider |
+| `app/api/routes.py` | `ask_stream` (`:401-471`) goes async; `final.update` (`:444`) is defect #1; the thread (`:455`) and `streaming_to` (`:436`) disappear; `thread_id` lands in `graph_config` (`:352`) |
+| `app/config.py` | Ollama-only settings deleted (`llm_model` `:131`, `llm_keep_alive` `:148`, `llm_availability_ttl_seconds` `:152`, the `"ollama"` literal `:98`); `content_type` / `progress_mode` / `max_tool_calls` / `enable_mcp_server` added |
+| `app/graphs/states.py` | `messages` + `add_messages`; the `TURN_SCOPED`/`CONVERSATION_SCOPED` split with `Overwrite([])` that prevents cross-turn leakage; `tool_calls_used` for the Phase 7 budget |
+| `app/graphs/query_graph.py` | Gains `checkpointer=None` (**must** default to None, V2), `spoiler_postcondition` (Phase 0) and `contextualise_query` (Phase 6). Stale comment at `:45-47` (V18) |
+| `app/services/tracing.py` | **306 lines today**, not 248. Delete `LLMCall` (`:136`), `_usage` (`:176`), `_timings` (`:219`), `llm_span` (`:235`) and the thread-hop helpers (`:276`, `:294`). **Keep** `configure()`'s env-var discipline — it matters more after migration, not less |
+| `app/services/faiss_service.py` | `ContentIndex.search` (`:57-85`) is the **single** spoiler enforcement point, via `permitted_selector` after Phase 0.5. Nothing may pass it a caller-supplied cutoff or selector. `permitted_cutoff` (`:49`) splits three ways — `permitted_selector` / `permitted_count` / `permits` — because the API, the requery router and the Phase 0 spoiler gate all read the region as a number or a predicate, not as a faiss object. `assert_retrieval_order` (`:109`) becomes mode-aware |
+| `app/services/metadata_service.py` | `books` → `content` with `content_type` / `progress_mode` (`:13-37`); also the source of truth Phase 10's MCP server reads listener progress from |
 | `app/services/ingestion.py` | Transcript cache in `_transcribe_all` (`:140-204`); source of every node in the new ingestion graph |
-| `app/services/langchain_adapters.py` | **New.** `VoxEmbeddings` + `BookRetriever` |
+| `app/services/langchain_adapters.py` | **New.** `VoxEmbeddings` + `ContentRetriever` |
 | `app/graphs/ingestion_graph.py` | **New.** Phase 8 step 2 |
-| `tests/conftest.py` | `ScriptedLLM` (`:69`) → `RecordingFakeChat`; strengthened autouse tracing fixture; `anyio_backend` fixture. **9 test files depend on its recording surface**, so this file gates Phases 2–3 |
-| `evaluation/dataset.py` | `is_relevant` (`:38-50`) as the shared oracle; new `progress_variants` / `must_include` fields |
+| `app/mcp_server.py` | **New.** Phase 10 |
+| `tests/conftest.py` | `ScriptedLLM` (`:79`) → `RecordingFakeChat`; strengthen `never_call_anyone_from_the_test_suite` (`:16`); `anyio_backend` fixture. **9 test files depend on its recording surface**, so this file gates Phases 2–3 |
+| `evaluation/dataset.py` | `is_relevant` (`:38-50`) as the shared oracle; new `progress_variants` / `must_include` fields; an episodic fixture beside `datasets/kessel_point.json` |
 | `app/nodes/generation/self_check.py` | `check_citations_exist` / `check_spoilers` / `citation_coverage` / `citations` / `looks_like_refusal` reused **verbatim** as evaluators |
 | `evaluation/runner.py` | The hand-called-nodes path that becomes a two-mode harness |
+| `scripts/`, `docker-compose.yaml`, `.env.example` | Ollama startup logic and configuration removed (86 references in `scripts/` alone) |
 
-**Untouched by design:** `app/nodes/chunking/chunk.py`, `app/nodes/embedding/embed.py` (delegated to, never replaced), `evaluation/metrics.py`.
+**Untouched by design:** `app/nodes/chunking/chunk.py`, `app/nodes/embedding/embed.py` (delegated to, never replaced), `evaluation/metrics.py`. **Already free of Ollama:** `evaluation/`, `frontend/`.
 
 ---
 
 ## 9. Learnings notes (deliverable)
 
-This is a learning-first project: every concept gets a numbered note in `learnings/`. Existing notes run 00–14 plus 90–92, so new ones start at 15. Write each one as the phase lands, not at the end.
+This is a learning-first project: every concept gets a numbered note in `learnings/`. Existing notes run **00–15 plus 90–92, so new ones start at 16.** Write each one as the phase lands, not at the end.
+
+**Check the directory before you create the first one — and note that `git` cannot help you here.** An earlier draft of this document said notes ran 00–14 and started new ones at 15; `learnings/15-hosted-providers.md` already exists, so `15-langchain-interfaces.md` would have collided with it. **`learnings/` is gitignored (`.gitignore:13`)**, which is why the mistake was easy to make and why it will recur: `git log`, `git ls-files` and every history-based check report the directory as empty. The only reliable check is the filesystem — `ls learnings/ | grep -E '^[0-9]' | sort | tail -1` — and it is worth re-running at the start of every phase rather than trusting this table. This document has now been wrong about it once.
+
+**One consequence to settle with the project owner rather than assume:** §9 calls these notes a deliverable, but because the directory is gitignored they are never committed, do not appear in review, and do not survive a fresh clone. That may well be deliberate — they read as personal study notes — but "deliverable" and "untracked" are in tension, and this plan adds eight more of them. Decide which it is before Phase 0 rather than discovering it at the end.
+
+**Read `15-hosted-providers.md` before Phase 2.** It already documents the local-`llama3`-to-OpenAI swap and, more usefully, argues that the three-method `LLM` Protocol seam is what let a whole new provider land without touching a node, a graph or a prompt. Phase 2 replaces that Protocol with `BaseChatModel`, so it is directly in tension with a note the project has already written — the new note should say what the interface change buys that the Protocol did not, rather than silently superseding it.
 
 | Note | Covers |
 |---|---|
-| `15-langchain-interfaces.md` | Why interfaces beat implementations; `Embeddings` / `BaseRetriever` / `BaseChatModel`; what `IDSelectorRange` buys that a metadata post-filter cannot |
-| `16-structured-output.md` | Constrained decoding vs tool-calling vs parsing; why `with_retry` could not fix the deterministic-resample bug and `with_fallbacks` could |
-| `17-streaming.md` | ContextVar sink → `stream_mode="messages"`; why *every* model call streams and how `langgraph_node` filtering fixes it; why `values` mode fixed the reducer bug |
-| `18-checkpointers-and-memory.md` | Threads, turn-scoped vs conversation-scoped state, why reducers accumulate across turns, `Overwrite` |
-| `19-tools-and-agency.md` | `ToolNode`/`tools_condition`; why the spoiler cutoff lives in immutable run context and never in a tool signature; why an 8B model choosing control flow is the risk |
-| `20-send-and-map-reduce.md` | `Send` fan-out, `max_concurrency`, why `error_handler` does not isolate branches, why a partial book is a spoiler bug |
+| `16-langchain-interfaces.md` | Why interfaces beat implementations; `Embeddings` / `BaseRetriever` / `BaseChatModel`; what `IDSelectorRange` buys that a metadata post-filter cannot |
+| `17-structured-output.md` | OpenAI strict structured outputs vs tool-calling vs parsing; what `strict_json_schema` has to strip and why; why `with_retry` could not fix the deterministic-resample bug and `with_fallbacks` could |
+| `18-streaming.md` | ContextVar sink → `stream_mode="messages"`; why *every* model call streams and how `langgraph_node` filtering fixes it; why `values` mode fixed the reducer bug |
+| `19-checkpointers-and-memory.md` | Threads, turn-scoped vs conversation-scoped state, why reducers accumulate across turns, `Overwrite` |
+| `20-tools-and-agency.md` | `ToolNode`; why the spoiler cutoff lives in immutable run context and never in a tool signature; why `tools_condition` needs a budget wrapped around it; why a tool's artifact is the right channel for evidence the model must not read |
+| `21-send-and-map-reduce.md` | `Send` fan-out, `max_concurrency`, why `error_handler` does not isolate branches, why a partial ingestion is a spoiler bug under `linear` and harmless under `episodic` |
+| `22-generic-audio-content.md` | Why the spoiler filter was a *prefix* filter; what breaks when permission is a set rather than a prefix; how `IDSelectorOr` keeps it exact and in-scan; why timeline convention is a property of the built index |
+| `23-mcp.md` | Serving tools over MCP vs consuming them; why the cutoff moves from run context to a database read and the guarantee survives; why external MCP tools are declined |
 
-Also update: `learnings/04-langgraph.md` (checkpointers now exist; the `recursion_limit` reasoning was stale) and `README.md` (test count is 284, actual is 349; new dependencies; the checkpoint privacy note; the cloud-provider option).
+Also update: `learnings/04-langgraph.md` (checkpointers now exist; the `recursion_limit` reasoning was stale) and `README.md` (the audiobook framing throughout; new dependencies; the removal of the Ollama path; the checkpoint privacy note; that OpenAI is the default and transcript excerpts leave the machine on every question).
+
+**The README test count is wrong in two places, and they disagree with each other:** `README.md:199` says *"305 tests, no language model required"* and `README.md:689` says *"284 tests, about eleven seconds"*. The measured baseline is **392 tests in 13.2s**. Fix both sites — and note that this number moves in almost every phase of this plan, so the honest options are to update it per phase or to stop quoting a figure that goes stale on contact. `grep -n "tests," README.md` finds both.
 
 ---
 
@@ -601,9 +845,10 @@ Also update: `learnings/04-langgraph.md` (checkpointers now exist; the `recursio
 
 Ranked by value per unit of risk, for an agent with limited budget:
 
-1. **Phase 0** — the safety net has value even if the migration is cancelled, and it is the only phase that finds bugs by itself.
+1. **Phase 0** — the safety net has value even if the migration is cancelled, and it is the only phase that finds bugs by itself. It is also the prerequisite that makes Phase 0.5 provable.
 2. **Phase 1** — fixes a real user-visible bug for −25 lines with **zero new dependencies**.
-3. **Phase 2 + 3 together** — deletes ~300 lines of hand-rolled infrastructure and fixes a second real bug.
+3. **Phase 2 + 3 together** — deletes the Ollama path and the hand-rolled OpenAI client, and fixes a second real bug. Larger than the original draft's "~300 lines" estimate, since that predated the OpenAI provider.
 4. **Phase 8 step 1** (transcript cache) — ~40 lines, no dependency, saves two hours per failed ingestion. Independent of everything else.
+5. **Phase 0.5** — no new capability, but it is the phase whose cost grows fastest with delay: every phase after it writes more code in the old vocabulary. Do it early or accept a bigger rename later.
 
-Everything after that is composability and new capability. Phases 6 and 7 carry the most risk and deliver the features that were actually asked for.
+Everything after that is composability and new capability. **Phase 7 is cheaper than this document originally assumed** — `gpt-4o` is already the model, so it carries no model prerequisite and the "8B model choosing control flow" risk is gone; what remains is spend and loop termination, both of which have named mechanisms. **Phase 6 now carries the most risk.** Phase 10 is small if Phase 7 lands, and is the only phase that makes the library useful outside this app.

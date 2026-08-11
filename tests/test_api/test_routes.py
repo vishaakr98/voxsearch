@@ -205,15 +205,6 @@ def test_ask_stream_final_payload_matches_the_blocking_endpoint(client):
         assert streamed[field] == blocking[field], f"{field} differs between the two endpoints"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Defect #1, unfixed: routes.py:444 rebuilds final state by shallow-merging "
-        "stream_mode='updates' payloads, so the `errors` reducer is last-writer-wins. Phase 1 "
-        "fixes it by keeping the last `values` payload instead. strict=True means this test "
-        "starts failing as an XPASS the moment that lands — remove the marker in that commit."
-    ),
-)
 def test_ask_stream_accumulates_warnings_like_the_blocking_endpoint(fail_open_client):
     """Every fail-open warning must survive to the streamed payload, not just the last one.
 
@@ -243,15 +234,6 @@ def test_ask_stream_accumulates_warnings_like_the_blocking_endpoint(fail_open_cl
     assert streamed["warnings"] == blocking["warnings"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Unfixed: Services.graph (deps.py:81-85) is a lazy property with no lock, so concurrent "
-        "first use compiles the graph twice. Phase 1 step 8 adds a threading.Lock around the "
-        "compile. strict=True turns this into an XPASS failure once that lands — remove the "
-        "marker in that commit."
-    ),
-)
 def test_the_graph_is_compiled_once_under_concurrent_first_use(services, monkeypatch):
     """Two simultaneous first requests must share one compiled graph.
 

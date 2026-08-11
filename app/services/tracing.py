@@ -271,36 +271,3 @@ def llm_span(
     except Exception as error:  # noqa: BLE001 - a failed span must not fail the call it wraps
         logger.warning("tracing LLM span %r failed: %s", name, error)
         yield LLMCall()
-
-
-def current_run_tree():
-    """The run this thread is inside, for handing to another thread. None when not tracing.
-
-    The streaming endpoint runs the graph on a thread it spawns, and tracing context is
-    context-local exactly like the token sink beside it. Without carrying the parent across, a
-    streamed question produces an orphaned trace while a blocking one looks perfectly fine.
-    """
-    if not is_enabled():
-        return None
-    try:
-        from langsmith.run_helpers import get_current_run_tree
-
-        return get_current_run_tree()
-    except Exception:  # noqa: BLE001
-        return None
-
-
-@contextmanager
-def continued_from(parent: Any) -> Iterator[None]:
-    """Re-attaches to `parent` inside another thread, so its spans join the same trace."""
-    if parent is None or not is_enabled():
-        yield
-        return
-    try:
-        from langsmith.run_helpers import tracing_context
-
-        with tracing_context(parent=parent):
-            yield
-    except Exception as error:  # noqa: BLE001
-        logger.warning("could not continue trace in worker thread: %s", error)
-        yield

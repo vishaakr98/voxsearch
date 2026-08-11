@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -51,6 +52,7 @@ class Services:
     # transcriber_for.
     _indexes: dict[str, BookIndex] = field(default_factory=dict)
     _graph: object | None = None
+    _graph_lock: threading.Lock = field(default_factory=threading.Lock)
 
     @classmethod
     def create(cls, settings: Settings | None = None) -> "Services":
@@ -80,9 +82,18 @@ class Services:
 
     @property
     def graph(self):
-        if self._graph is None:
-            self._graph = build_query_graph(self.embedder, self.index_for, llm=self.llm)
-        return self._graph
+        """The compiled query graph, built once however many requests arrive together.
+
+        The lock is not paranoia about a rare interleaving. Sync endpoints run in Starlette's
+        threadpool, so two questions on a cold process genuinely do race here, and an unguarded
+        `is None` test then assign lets both compile — after which one request answers from a
+        graph that is not the cached one. Harmless today because the graph is stateless; not
+        something to leave unguarded before Phase 6 attaches a checkpointer to it.
+        """
+        with self._graph_lock:
+            if self._graph is None:
+                self._graph = build_query_graph(self.embedder, self.index_for, llm=self.llm)
+            return self._graph
 
     def index_for(self, book_id: str) -> BookIndex:
         """Cached index lookup, falling back to a rebuild from stored chunks.

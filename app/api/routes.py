@@ -1,11 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import mimetypes
-import queue
 import shutil
-import threading
 import time
 from pathlib import Path
 from typing import Annotated
@@ -32,7 +31,6 @@ from app.graphs.states import new_query_state
 from app.nodes.generation.self_check import citations
 from app.services.ingestion import IngestionError, ingest_book
 from app.services.job_service import JobRecord
-from app.services import tracing
 from app.services.llm_service import streaming_to
 from app.services.metadata_service import BookRecord
 
@@ -399,7 +397,7 @@ def build_ask_response(final: dict, elapsed: float) -> AskResponse:
 
 
 @router.post("/qa/ask/stream")
-def ask_stream(services: Deps, request: AskRequest) -> StreamingResponse:
+async def ask_stream(services: Deps, request: AskRequest) -> StreamingResponse:
     """The same query, delivered as it happens.
 
     Answering takes tens of seconds, nearly all of it the two model calls. Waiting for the whole
@@ -409,6 +407,11 @@ def ask_stream(services: Deps, request: AskRequest) -> StreamingResponse:
     The graph is unchanged and still runs to completion — verification, retries and all. This only
     forwards what it produces on the way. The final `done` event carries exactly the payload
     `/qa/ask` would have returned, so a caller that cannot stream loses nothing but the wait.
+
+    Async on purpose, and it is the one place in this module that should be. `astream` runs the
+    graph's sync nodes in an executor without blocking the loop, which is what lets this endpoint
+    forward events while the pipeline is still working — where `/qa/ask` has nothing to forward and
+    stays sync so Starlette's threadpool absorbs the blocking call.
     """
     if services.metadata.get_book(request.book_id) is None:
         raise HTTPException(status_code=404, detail=f"unknown book {request.book_id!r}")
@@ -421,46 +424,61 @@ def ask_stream(services: Deps, request: AskRequest) -> StreamingResponse:
         session_id=request.session_id,
         user_email=request.user_email,
     )
-    events: "queue.Queue[tuple[str, object] | None]" = queue.Queue()
+    events: "asyncio.Queue[tuple[str, object] | None]" = asyncio.Queue()
 
-    # Captured before the thread starts, while still on the request's context.
-    parent_run = tracing.current_run_tree()
-
-    def run() -> None:
-        # The sink is context-local, so it has to be installed in the thread that runs the graph.
-        # Tracing context is context-local for the same reason and needs the same treatment: skip
-        # this and streamed questions produce traces detached from their request, while blocking
-        # ones look perfectly fine.
+    async def run() -> None:
+        loop = asyncio.get_running_loop()
         started = time.perf_counter()
         try:
-            with tracing.continued_from(parent_run), streaming_to(
-                lambda kind, text: events.put((kind, text))
-            ):
+            # Tokens are produced inside the executor thread running the sync `generate` node,
+            # while this coroutine is suspended awaiting the next graph event. Handing them back
+            # through the loop is what keeps them interleaved: the callback is queued the moment
+            # the token exists, ahead of the node-completion callback that follows it, so a token
+            # can never overtake the `stage` event of the node that produced it.
+            def emit(kind: str, text: str) -> None:
+                loop.call_soon_threadsafe(events.put_nowait, (kind, text))
+
+            with streaming_to(emit):
                 final: dict = {}
-                for update in services.graph.stream(
-                    state, stream_mode="updates", config=graph_config(request, streamed=True)
+                async for mode, payload in services.graph.astream(
+                    state,
+                    stream_mode=["updates", "values"],
+                    config=graph_config(request, streamed=True),
                 ):
-                    for node, payload in update.items():
-                        final.update(payload or {})
-                        events.put(("stage", node))
-            events.put(("done", build_ask_response(final, time.perf_counter() - started).model_dump()))
+                    # `values` carries fully-reduced state after each superstep. Reading `final`
+                    # from it rather than merging `updates` payloads is the whole fix: a merge
+                    # assigns, so the reducer channels (`errors`, `requery_history`) came out
+                    # last-writer-wins and this endpoint disagreed with /qa/ask about what went
+                    # wrong.
+                    if mode == "values":
+                        final = payload
+                    else:
+                        for node in payload:
+                            events.put_nowait(("stage", node))
+            events.put_nowait(
+                ("done", build_ask_response(final, time.perf_counter() - started).model_dump())
+            )
         except KeyError:
-            events.put(("error", f"no index for book {request.book_id!r}"))
+            events.put_nowait(("error", f"no index for book {request.book_id!r}"))
         except Exception as error:  # noqa: BLE001 - the stream must always terminate
             logger.exception("streaming ask failed for %s", request.book_id)
-            events.put(("error", f"{type(error).__name__}: {error}"))
+            events.put_nowait(("error", f"{type(error).__name__}: {error}"))
         finally:
-            events.put(None)
+            events.put_nowait(None)
 
-    threading.Thread(target=run, daemon=True).start()
-
-    def body():
-        while True:
-            item = events.get()
-            if item is None:
-                return
-            kind, payload = item
-            yield f"event: {kind}\ndata: {json.dumps(payload)}\n\n"
+    async def body():
+        producer = asyncio.create_task(run())
+        try:
+            while True:
+                item = await events.get()
+                if item is None:
+                    return
+                kind, payload = item
+                yield f"event: {kind}\ndata: {json.dumps(payload)}\n\n"
+        finally:
+            # Reached on a client disconnect as well as a clean finish, where the graph would
+            # otherwise keep answering a question nobody is listening to.
+            producer.cancel()
 
     return StreamingResponse(
         body(),

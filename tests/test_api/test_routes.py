@@ -1,9 +1,12 @@
 import io
 import json
+import threading
+import time
 
 import pytest
 from fastapi.testclient import TestClient
 
+from app.api import deps as deps_module
 from app.api.deps import Services, make_book_id
 from app.config import Settings
 from app.main import create_app
@@ -48,6 +51,24 @@ def services(tmp_path, embedder, kessel_chunks):
 
 @pytest.fixture
 def client(services):
+    with TestClient(create_app(services=services)) as test_client:
+        yield test_client
+
+
+@pytest.fixture
+def fail_open_client(services):
+    """A client whose model answers no structured schema, so several nodes fail open at once.
+
+    The default `services` model handles RelevanceVerdicts, so a happy-path question finishes with
+    an empty `errors` list — and an empty list cannot tell an accumulating reducer apart from a
+    shallow merge that overwrites it. Dropping every handler makes `ScriptedLLM.structured` return
+    None throughout, so `analyse_query` and `score_relevance` each append their fail-open string.
+    Two writers is the minimum that makes the difference observable.
+
+    The graph is compiled lazily from `services.llm`, so replacing it before the first request is
+    enough; nothing at startup touches `Services.graph`.
+    """
+    services.llm = ScriptedLLM()
     with TestClient(create_app(services=services)) as test_client:
         yield test_client
 
@@ -167,8 +188,101 @@ def test_ask_stream_final_payload_matches_the_blocking_endpoint(client):
         next(data for kind, data in sse_events(client.post("/qa/ask/stream", json=body)) if kind == "done")
     )
 
-    for field in ("answer", "query_type", "chunks_visible", "chunks_total", "audio_references"):
+    for field in (
+        "answer",
+        "query_type",
+        "chunks_visible",
+        "chunks_total",
+        "audio_references",
+        # The counters and the warning list are reduced state rather than plain assignments, so
+        # they are where the two endpoints are most likely to drift apart. See
+        # test_ask_stream_accumulates_warnings_like_the_blocking_endpoint for the case that has
+        # more than one writer; on this happy path they agree at zero.
+        "warnings",
+        "requery_count",
+        "retry_count",
+    ):
         assert streamed[field] == blocking[field], f"{field} differs between the two endpoints"
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "Defect #1, unfixed: routes.py:444 rebuilds final state by shallow-merging "
+        "stream_mode='updates' payloads, so the `errors` reducer is last-writer-wins. Phase 1 "
+        "fixes it by keeping the last `values` payload instead. strict=True means this test "
+        "starts failing as an XPASS the moment that lands — remove the marker in that commit."
+    ),
+)
+def test_ask_stream_accumulates_warnings_like_the_blocking_endpoint(fail_open_client):
+    """Every fail-open warning must survive to the streamed payload, not just the last one.
+
+    `errors` is declared `Annotated[list[str], operator.add]` (states.py:51), so the graph's own
+    answer is the concatenation of what each node appended. `/qa/ask` reads that reduced state
+    directly. `/qa/ask/stream` rebuilds it by shallow-merging `stream_mode="updates"` payloads
+    (routes.py:444), and a shallow merge *assigns* the key rather than reducing it — so the last
+    node to append silently discards every earlier warning.
+
+    This is a real user-visible divergence: the same question answered through two endpoints
+    reports a different number of things that went wrong.
+    """
+    body = {"query": "Who was the keeper?", "book_id": "kessel-point"}
+    blocking = fail_open_client.post("/qa/ask", json=body).json()
+    streamed = json.loads(
+        next(
+            data
+            for kind, data in sse_events(fail_open_client.post("/qa/ask/stream", json=body))
+            if kind == "done"
+        )
+    )
+
+    assert len(blocking["warnings"]) >= 2, (
+        "the fixture is meant to make at least two nodes fail open; with fewer than two writers "
+        "this test cannot distinguish an accumulating reducer from a shallow merge"
+    )
+    assert streamed["warnings"] == blocking["warnings"]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "Unfixed: Services.graph (deps.py:81-85) is a lazy property with no lock, so concurrent "
+        "first use compiles the graph twice. Phase 1 step 8 adds a threading.Lock around the "
+        "compile. strict=True turns this into an XPASS failure once that lands — remove the "
+        "marker in that commit."
+    ),
+)
+def test_the_graph_is_compiled_once_under_concurrent_first_use(services, monkeypatch):
+    """Two simultaneous first requests must share one compiled graph.
+
+    `Services.graph` (deps.py:81-85) is an unguarded lazy property: it tests `self._graph is None`
+    and then assigns, with no lock between. Two requests arriving together on a cold process can
+    both pass the test and both compile, and one of them then answers from a graph that is not the
+    one cached — wasted work at best, and two divergent objects if either ever holds state.
+
+    The window is nanoseconds wide in practice, so this test widens it deliberately rather than
+    racing and hoping: `build_query_graph` is made slow, which makes the interleaving reliable
+    instead of occasional. A flaky test for a real defect is worse than no test.
+    """
+    compiles: list[float] = []
+    real_build = deps_module.build_query_graph
+
+    def slow_build(*args, **kwargs):
+        compiles.append(time.perf_counter())
+        time.sleep(0.05)
+        return real_build(*args, **kwargs)
+
+    monkeypatch.setattr(deps_module, "build_query_graph", slow_build)
+
+    grabbed: list[object] = []
+    threads = [threading.Thread(target=lambda: grabbed.append(services.graph)) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert len(compiles) == 1, f"the graph was compiled {len(compiles)} times, not once"
+    assert grabbed[0] is grabbed[1], "concurrent callers received different graph objects"
 
 
 def test_ask_stream_reports_the_stages_it_passes_through(client):

@@ -4,6 +4,7 @@ import json
 from bisect import bisect_right
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Any, Sequence
 
 import faiss
 import numpy as np
@@ -53,6 +54,19 @@ class BookIndex:
         if until_time_seconds > 0:
             cutoff = min(cutoff, bisect_right(self._starts, until_time_seconds))
         return cutoff
+
+    def permits(self, position: int, until_chapter: int = 0, until_time_seconds: float = 0.0) -> bool:
+        """Whether one stored position is inside the permitted region.
+
+        The same question `permitted_cutoff` answers, asked one chunk at a time. It exists as its
+        own method so callers that need to *check* a result never re-derive the rule from the
+        integer — today "inside the region" and "below the cutoff" are the same statement, and
+        they stop being the same the moment permission is a set rather than a prefix (a listener
+        part-way through a podcast series has heard episodes 1, 2 and 5). A comparison written
+        against the cutoff would still run then, and would silently admit every chunk of episodes
+        3 and 4. Asking the index keeps that a one-method change.
+        """
+        return 0 <= position < self.permitted_cutoff(until_chapter, until_time_seconds)
 
     def search(
         self,
@@ -104,6 +118,49 @@ def build_index(chunks: list[Chunk], embeddings: np.ndarray, model_name: str) ->
     if len(vectors):
         index.add(vectors)
     return BookIndex(index=index, chunks=list(chunks), model_name=model_name)
+
+
+class SpoilerLeak(RuntimeError):
+    """Raised when content outside the listener's permitted region reached the answer path.
+
+    Deliberately fatal rather than fail-open. Everything else in this pipeline degrades — an
+    unreachable model returns excerpts, an unparseable verdict keeps every chunk — because a
+    worse answer beats no answer. This is the one failure where that trade runs backwards: the
+    product promise is that a listener is not told what they have not heard, and a spoiler cannot
+    be un-read. A 500 is recoverable; a leaked plot point is not.
+    """
+
+
+def assert_within_permitted_region(
+    index: BookIndex,
+    chunks: Sequence[dict[str, Any]],
+    until_chapter: int = 0,
+    until_time_seconds: float = 0.0,
+) -> None:
+    """Last gate before an answer ships: every chunk behind it was one the listener may see.
+
+    Takes a list of chunk dicts rather than reading graph state, for a reason that only becomes
+    visible later: the tool-calling retrieval path never runs `context_assembly`, so its evidence
+    arrives as tool-message artifacts instead of `context_chunks`. A version wired to that one
+    state key would assert over an empty list on precisely the path it exists to guard, and pass.
+    Keeping the predicate separate from where its input comes from is what makes that a change of
+    caller rather than a rewrite.
+
+    This duplicates work `search` already did, which is the point — it is a postcondition, and a
+    postcondition that trusts the thing it checks is decoration. O(k) over ~5 dicts.
+    """
+    leaked = [
+        chunk
+        for chunk in chunks
+        if not index.permits(int(chunk["position"]), until_chapter, until_time_seconds)
+    ]
+    if leaked:
+        cutoff = index.permitted_cutoff(until_chapter, until_time_seconds)
+        raise SpoilerLeak(
+            f"{len(leaked)} chunk(s) outside the permitted region reached the answer: "
+            f"positions {[int(c['position']) for c in leaked]} with cutoff {cutoff} "
+            f"(until_chapter={until_chapter}, until_time_seconds={until_time_seconds})"
+        )
 
 
 def assert_retrieval_order(chunks: list[Chunk]) -> None:

@@ -13,6 +13,7 @@ from app.nodes.retrieval.query_analysis import make_query_analysis
 from app.nodes.retrieval.relevance_score import make_relevance_score
 from app.nodes.retrieval.requery import make_requery
 from app.nodes.retrieval.spoiler_filter import IndexProvider, make_spoiler_filter
+from app.services.faiss_service import assert_within_permitted_region
 from app.services.llm_service import LLM, NullLLM
 
 NO_CONTENT_MESSAGE = (
@@ -42,9 +43,13 @@ def route_on_retrieval(state: QueryState) -> str:
 def route_on_context(state: QueryState) -> str:
     """Decides whether to answer, search again, or admit defeat.
 
-    Retry budget is checked before the chunk count so an exhausted loop always terminates;
-    LangGraph's recursion_limit would otherwise raise, which is a crash rather than a
-    degraded answer.
+    Retry budget is checked before the chunk count so an exhausted loop always terminates.
+
+    Not because LangGraph would otherwise stop it: `recursion_limit` defaults to 10007, so the
+    framework's own ceiling is nowhere near a loop this shape reaches. What it actually bounds is
+    wall clock and spend — every requery costs one LLM call plus one search, billed per question
+    against a hosted API — and a listener waiting on an answer that is quietly searching for the
+    ninth time. The budget is the design; the recursion limit is not a backstop worth relying on.
 
     A requery is also skipped when retrieval already returned everything the listener is allowed
     to see: rewriting the query cannot surface a chunk that does not exist. Without this, a
@@ -99,6 +104,35 @@ def disclaim(state: QueryState) -> dict:
     }
 
 
+def make_spoiler_postcondition(index_provider: IndexProvider):
+    """Re-checks the spoiler guarantee against the index, immediately before an answer ships.
+
+    The filter itself is enforced inside `BookIndex.search`, which is the only place that may
+    compute the permitted region. This node does not re-implement that rule — it asks the index
+    whether each chunk that actually reached the answer was permitted, so a bug anywhere between
+    the search and the response is caught by the component that defines the truth.
+
+    It is deliberately redundant with a filter that is already believed correct. The spoiler
+    guarantee is the product's headline promise and its failure is silent: a leaked chunk looks
+    exactly like a correct answer, and the only person who can detect it is the listener it was
+    spoiled for. Cheap redundancy is the right trade against a failure nobody else will report.
+
+    Placed on the answering branches only. `no_content` returns a fixed string with no chunks
+    behind it, so there is nothing there to check.
+    """
+
+    def spoiler_postcondition(state: QueryState) -> dict:
+        assert_within_permitted_region(
+            index_provider(state["book_id"]),
+            state.get("context_chunks") or [],
+            until_chapter=state.get("until_chapter", 0),
+            until_time_seconds=state.get("until_time_seconds", 0.0),
+        )
+        return {}
+
+    return spoiler_postcondition
+
+
 def no_content(state: QueryState) -> dict:
     """Terminal branch for a question the permitted region cannot answer.
 
@@ -140,6 +174,7 @@ def build_query_graph(
     graph.add_node("self_check", make_self_check(llm, enabled=self_check))
     graph.add_node("bump_retry", bump_retry)
     graph.add_node("disclaim", disclaim)
+    graph.add_node("spoiler_postcondition", make_spoiler_postcondition(index_provider))
     graph.add_node("no_content", no_content)
 
     graph.add_edge(START, "analyse_query")
@@ -159,10 +194,13 @@ def build_query_graph(
     graph.add_conditional_edges(
         "self_check",
         route_on_answer,
-        {ACCEPT: END, REGENERATE: "bump_retry", DISCLAIM: "disclaim"},
+        {ACCEPT: "spoiler_postcondition", REGENERATE: "bump_retry", DISCLAIM: "disclaim"},
     )
     graph.add_edge("bump_retry", "generate")
-    graph.add_edge("disclaim", END)
+    # Both answering branches pass the postcondition; a disclaimed answer still carries excerpts
+    # and so can still leak. `no_content` goes straight to END because it has no chunks behind it.
+    graph.add_edge("disclaim", "spoiler_postcondition")
+    graph.add_edge("spoiler_postcondition", END)
     graph.add_edge("no_content", END)
 
     return graph.compile()

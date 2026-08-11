@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 from app.config import get_settings
 from app.graphs.states import QueryState
 from app.nodes.retrieval.query_analysis import DEFAULT_TOP_K
-from app.services.llm_service import LLM
+from app.services.llm_service import LLM, structured_or_none
 
 SYSTEM_PROMPT = """You rewrite a search query that failed to retrieve useful passages from an
 audio transcript.
@@ -39,9 +39,10 @@ def make_requery(llm: LLM):
         previous = state.get("search_query") or state["query"]
         widened = state.get("top_k", DEFAULT_TOP_K) + settings.requery_top_k_increment
 
-        result = llm.structured(
-            f"Original question: {state['query']}\nQuery that failed: {previous}",
+        result = structured_or_none(
+            llm,
             RewrittenQuery,
+            f"Original question: {state['query']}\nQuery that failed: {previous}",
             SYSTEM_PROMPT,
         )
         rewritten = (result.query.strip() if result else "") or previous

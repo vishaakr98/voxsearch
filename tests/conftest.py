@@ -39,6 +39,26 @@ def never_call_anyone_from_the_test_suite():
     yield
 
 
+@pytest.fixture
+def anyio_backend():
+    """Pins async tests to asyncio, for anyio's plugin rather than pytest-asyncio.
+
+    anyio already ships a pytest11 plugin as a dependency of the stack, so a second async plugin
+    would be a dependency bought for nothing.
+
+    Overriding anyio's own fixture is what pins the backend. Its default parametrises over
+    `get_available_backends()`, which today returns `('asyncio',)` only because trio is not
+    installed — so the async test matrix is currently decided by what happens to be in the venv.
+    trio is a plausible future transitive arrival, and the day it appears every async test would
+    silently start running twice. Naming the backend here makes that a decision rather than a
+    side effect.
+
+    Nothing uses this yet. It lands with the pytest config so that Phase 1, which turns
+    `ask_stream` into a coroutine, adds tests rather than infrastructure.
+    """
+    return "asyncio"
+
+
 @pytest.fixture(scope="session")
 def tokenizer():
     return AutoTokenizer.from_pretrained(f"sentence-transformers/{MODEL}")

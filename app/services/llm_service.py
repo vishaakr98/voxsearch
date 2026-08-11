@@ -144,6 +144,31 @@ class LLM(Protocol):
     def structured(self, prompt: str, schema: type[Schema], system: str = "") -> Schema | None: ...
 
 
+def structured_or_none(
+    llm: LLM, schema: type[Schema], prompt: str, system: str = ""
+) -> Schema | None:
+    """The one place that owns "ask for structured output, or get None".
+
+    Every LLM node fails open on None rather than raising — `query_analysis.py:159`,
+    `relevance_score.py:144`, `requery.py:56` and `self_check.py` all degrade to a rule-based or
+    unscored path and append a warning. That contract is load-bearing: a question is still
+    answered when the model is unreachable, refuses, or emits something unparseable.
+
+    It is also the contract most at risk in this migration. LangChain's `with_structured_output()`
+    *raises* on a parse or validation failure, so adopting it naively converts nine fail-open call
+    sites into nine 500s. Routing every caller through this function means the replacement is one
+    body to rewrite and one set of tests to satisfy, rather than a behaviour change smeared across
+    four node modules where it would be easy to miss one.
+
+    The signature deliberately stays in this codebase's vocabulary — a prompt and a system string,
+    the shape `LLM.structured` already takes — rather than the message list LangChain will want.
+    Translating to messages is the *body's* job when it acquires a chat model. Pushing that
+    vocabulary into the nodes now would spread the migration into the files this seam exists to
+    protect.
+    """
+    return llm.structured(prompt, schema, system)
+
+
 class OllamaLLM:
     """Ollama client with schema-constrained decoding and a hard rule: never raise.
 

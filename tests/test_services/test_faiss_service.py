@@ -6,7 +6,9 @@ import pytest
 from app.nodes.chunking.chunk import Chunk
 from app.services.faiss_service import (
     METADATA_FILENAME,
+    SpoilerLeak,
     assert_retrieval_order,
+    assert_within_permitted_region,
     build_index,
     load_index,
     save_index,
@@ -92,6 +94,61 @@ def test_cutoff_combines_filters_by_taking_the_stricter():
     index = build_index(chunks, vectors, "test")
     assert index.permitted_cutoff(until_chapter=3, until_time_seconds=25) == 2
     assert index.permitted_cutoff(until_chapter=1, until_time_seconds=999) == 2
+
+
+# ------------------------------------------------------------------- the answer-side postcondition
+
+
+def test_permits_agrees_with_the_cutoff_at_every_position():
+    """`permits` exists so callers stop open-coding `position < cutoff`. While permission is a
+    prefix the two must agree exactly, or the postcondition is testing a different rule from the
+    filter it is meant to be checking."""
+    chunks, vectors = synthetic([(1, 0), (1, 5), (2, 10), (3, 20)])
+    index = build_index(chunks, vectors, "test")
+
+    for until_chapter in (0, 1, 2, 3, 99):
+        cutoff = index.permitted_cutoff(until_chapter=until_chapter)
+        for position in range(len(chunks)):
+            assert index.permits(position, until_chapter=until_chapter) == (position < cutoff)
+
+
+def test_permits_rejects_a_position_outside_the_index():
+    chunks, vectors = synthetic([(1, 0), (1, 5)])
+    index = build_index(chunks, vectors, "test")
+    assert index.permits(-1) is False
+    assert index.permits(99) is False
+
+
+def test_the_postcondition_passes_for_permitted_chunks():
+    chunks, vectors = synthetic([(1, 0), (1, 5), (2, 10), (3, 20)])
+    index = build_index(chunks, vectors, "test")
+    permitted = [{"position": 0}, {"position": 1}]
+    assert_within_permitted_region(index, permitted, until_chapter=1)
+
+
+def test_the_postcondition_raises_on_a_leaked_chunk():
+    """The assertion that this guard actually fires.
+
+    A gate that has never been observed to fail is not known to work — it may be checking an
+    empty list, or a rule that is true by construction. Position 2 is chapter 2, so a listener
+    who has only heard chapter 1 must not see it, and the error names the position and the cutoff
+    because the first question on encountering this in a log is "how far out was it?".
+    """
+    chunks, vectors = synthetic([(1, 0), (1, 5), (2, 10), (3, 20)])
+    index = build_index(chunks, vectors, "test")
+
+    with pytest.raises(SpoilerLeak, match="positions \\[2\\]"):
+        assert_within_permitted_region(
+            index, [{"position": 0}, {"position": 2}], until_chapter=1
+        )
+
+
+def test_the_postcondition_is_vacuously_true_for_no_chunks():
+    """The `no_content` branch and the empty-permitted-region case both arrive here with nothing,
+    and must not be treated as a leak."""
+    chunks, vectors = synthetic([(1, 0), (1, 5)])
+    index = build_index(chunks, vectors, "test")
+    assert_within_permitted_region(index, [], until_chapter=1)
 
 
 def test_search_returns_nothing_when_nothing_is_permitted():

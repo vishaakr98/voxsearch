@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from app.config import get_settings
 from app.graphs.states import QueryState
 from app.nodes.generation.context_assembly import header
-from app.services.llm_service import LLM
+from app.services.llm_service import LLM, structured_or_none
 
 CITATION = re.compile(r"\[ch(\d+)\s+(\d+):(\d{2})\]")
 SENTENCE = re.compile(r"[^.!?]+[.!?]?")
@@ -155,8 +155,8 @@ def check_grounding(llm: LLM, answer: str, context: str) -> tuple[list[str], int
     quote it produces is then verified against the context in code, so an invented support is
     caught rather than believed.
     """
-    report = llm.structured(
-        f"Excerpts:\n\n{context}\n\nAnswer:\n\n{answer}", GroundingReport, SYSTEM_PROMPT
+    report = structured_or_none(
+        llm, GroundingReport, f"Excerpts:\n\n{context}\n\nAnswer:\n\n{answer}", SYSTEM_PROMPT
     )
     if report is None or not report.claims:
         return [], 0

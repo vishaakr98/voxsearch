@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 
 from app.config import get_settings
 from app.graphs.states import QueryState
-from app.services.llm_service import LLM
+from app.services.llm_service import LLM, structured_or_none
 
 FACTUAL = "factual"
 ANALYTICAL = "analytical"
@@ -153,7 +153,9 @@ def make_query_analysis(llm: LLM | None = None, enabled: bool | None = None):
         if not active or llm is None:
             return analyse_query(state)
 
-        result = llm.structured(f"Question: {state['query']}", QueryClassification, LLM_SYSTEM_PROMPT)
+        result = structured_or_none(
+            llm, QueryClassification, f"Question: {state['query']}", LLM_SYSTEM_PROMPT
+        )
         if result is None:
             fallback = analyse_query(state)
             fallback["errors"] = ["llm query analysis unavailable; used rule-based classifier"]

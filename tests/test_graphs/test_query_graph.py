@@ -1,6 +1,7 @@
 import operator
 from typing import get_type_hints
 
+import pytest
 from langgraph.graph import END, START, StateGraph
 
 from app.graphs.query_graph import (
@@ -10,11 +11,13 @@ from app.graphs.query_graph import (
     GIVE_UP,
     NO_CONTENT_MESSAGE,
     REQUERY,
+    make_spoiler_postcondition,
     route_on_context,
     route_on_retrieval,
 )
 from app.graphs.states import QueryState, new_query_state
 from app.nodes.generation.generate import UNAVAILABLE_NOTICE
+from app.services.faiss_service import SpoilerLeak
 
 
 def test_errors_field_declares_an_accumulating_reducer():
@@ -61,7 +64,9 @@ def test_too_few_chunks_triggers_a_requery_while_budget_remains():
 
 def test_exhausted_budget_degrades_rather_than_looping():
     """The retry cap is checked before the chunk count, so the loop always terminates.
-    LangGraph's recursion_limit would otherwise raise — a crash, not a degraded answer."""
+
+    What that protects is wall clock and spend, one LLM call and one search per requery — not a
+    framework crash. `recursion_limit` defaults to 10007, far beyond anything this loop reaches."""
     assert route_on_context({"relevant_chunks": [{}], "requery_count": 2}) == ENOUGH
 
 
@@ -183,6 +188,9 @@ def test_streaming_yields_one_update_per_node(query_graph):
         "context_assembly",
         "generate",
         "self_check",
+        # Terminal guard on the answering branches. Its presence here is the assertion that an
+        # accepted answer cannot reach the caller without being re-checked against the index.
+        "spoiler_postcondition",
     ]
 
 
@@ -254,6 +262,55 @@ def test_relevance_filtering_narrows_what_reaches_the_model(answering_graph):
     final = graph.invoke(new_query_state("Summarise the whole book", "kessel-point"))
     assert final["relevant_chunks"]
     assert len(final["context_chunks"]) <= len(final["retrieved_chunks"])
+
+
+def test_no_answering_path_reaches_the_end_without_the_postcondition(query_graph):
+    """Structural guarantee, asserted on the compiled graph rather than trusted from the source.
+
+    Reading `build_query_graph` and seeing the guard wired onto both answering branches is not the
+    same as knowing there is no third way out — a future branch added straight to END would look
+    entirely reasonable in review and would silently skip the check. Only two terminals are
+    legitimate: `no_content`, which ships a fixed string with no chunks behind it, and the
+    postcondition itself.
+
+    Phase 7 adds an agent branch, which is precisely the change this is here to catch.
+    """
+    terminals = {
+        edge.source for edge in query_graph.get_graph().edges if edge.target == "__end__"
+    }
+    assert terminals == {"no_content", "spoiler_postcondition"}
+
+
+def test_the_postcondition_node_lets_a_clean_answer_through(index_provider):
+    """The happy case, asserted so the guard is known to be permissive as well as strict."""
+    node = make_spoiler_postcondition(index_provider)
+    state = {
+        "book_id": "kessel-point",
+        "context_chunks": [{"position": 0}],
+        "until_chapter": 0,
+        "until_time_seconds": 0.0,
+    }
+    assert node(state) == {}
+
+
+def test_the_postcondition_node_raises_when_a_forbidden_chunk_reaches_the_answer(index_provider):
+    """The guard fires on the state it exists to reject.
+
+    Reached here by handing the node a state no correct pipeline would produce, because the
+    filter upstream is believed correct — which is exactly why this must be tested directly. If
+    the only way to see this node fail is for the filter to be broken, then the day the filter
+    breaks is the day we find out whether the guard works.
+    """
+    node = make_spoiler_postcondition(index_provider)
+    state = {
+        "book_id": "kessel-point",
+        # A position far past anything chapter 1 permits.
+        "context_chunks": [{"position": 0}, {"position": 999}],
+        "until_chapter": 1,
+        "until_time_seconds": 0.0,
+    }
+    with pytest.raises(SpoilerLeak):
+        node(state)
 
 
 def test_empty_branch_skips_assembly_and_generation(late_start_graph):

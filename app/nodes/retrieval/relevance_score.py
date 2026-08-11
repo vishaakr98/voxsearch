@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 
 from app.config import get_settings
 from app.graphs.states import QueryState
-from app.services.llm_service import LLM
+from app.services.llm_service import LLM, structured_or_none
 
 Label = Literal["answers", "context", "tangential", "irrelevant"]
 
@@ -91,7 +91,9 @@ def score_batch(
     makes every score in the batch suspect — partial application would silently drop good
     chunks.
     """
-    result = llm.structured(build_prompt(query, chunks, offset), RelevanceVerdicts, SYSTEM_PROMPT)
+    result = structured_or_none(
+        llm, RelevanceVerdicts, build_prompt(query, chunks, offset), SYSTEM_PROMPT
+    )
     if result is None:
         return None
     scores = {}

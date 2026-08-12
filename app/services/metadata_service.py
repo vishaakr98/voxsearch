@@ -23,7 +23,12 @@ CREATE TABLE IF NOT EXISTS content (
     duration_seconds REAL NOT NULL DEFAULT 0,
     embedding_model  TEXT NOT NULL DEFAULT '',
     transcription_model TEXT NOT NULL DEFAULT '',
-    created_at       TEXT NOT NULL
+    created_at       TEXT NOT NULL,
+    -- content_type is descriptive; progress_mode is operative — it alone decides filtering.
+    -- Both default so that every row migrated from `books` reproduces today's behaviour exactly:
+    -- an audiobook on a single cumulative timeline.
+    content_type     TEXT NOT NULL DEFAULT 'audiobook',
+    progress_mode    TEXT NOT NULL DEFAULT 'linear'
 );
 
 CREATE TABLE IF NOT EXISTS chunks (
@@ -53,6 +58,8 @@ class ContentRecord:
     embedding_model: str
     transcription_model: str
     created_at: str
+    content_type: str = "audiobook"
+    progress_mode: str = "linear"
 
 
 def now() -> str:
@@ -87,6 +94,32 @@ def migrate_book_to_content(connection: sqlite3.Connection) -> bool:
     connection.execute("DROP INDEX IF EXISTS chunks_by_chapter")
     connection.execute(
         "CREATE INDEX IF NOT EXISTS chunks_by_chapter ON chunks(content_id, chapter_id)"
+    )
+    add_progress_columns(connection)
+    return True
+
+
+def add_progress_columns(connection: sqlite3.Connection) -> bool:
+    """Adds `content_type` and `progress_mode` to an existing table. Returns whether it ran.
+
+    Separate from the rename because `CREATE TABLE IF NOT EXISTS` cannot add a column to a table
+    that already exists — a database that was migrated before these columns landed would otherwise
+    keep the old shape forever, and every read of `progress_mode` would raise.
+
+    **Every existing row defaults to audiobook/linear**, which reproduces today's filtering
+    byte-for-byte. That includes the two podcast recordings already in the library: they stay
+    `linear` until deliberately reclassified, because reclassifying requires a re-ingest — the
+    stored timestamps carry the old timeline convention and a mode flip would reinterpret all of
+    them.
+    """
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(content)")}
+    if not columns or "progress_mode" in columns:
+        return False
+    connection.execute(
+        "ALTER TABLE content ADD COLUMN content_type TEXT NOT NULL DEFAULT 'audiobook'"
+    )
+    connection.execute(
+        "ALTER TABLE content ADD COLUMN progress_mode TEXT NOT NULL DEFAULT 'linear'"
     )
     return True
 
@@ -128,6 +161,7 @@ class MetadataStore:
         with self.connect() as connection:
             migrate_book_to_content(connection)
             connection.executescript(SCHEMA)
+            add_progress_columns(connection)
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:

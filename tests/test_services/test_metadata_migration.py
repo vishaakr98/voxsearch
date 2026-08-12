@@ -122,3 +122,26 @@ def test_the_jobs_table_migrates_too(tmp_path):
     store = JobStore(path)
     job = store.get("j1")
     assert job is not None and job.content_id == "kessel"
+
+
+def test_migrated_rows_default_to_audiobook_and_linear(old_database):
+    """Non-negotiable: the migration must not change any existing recording's filtering.
+
+    That includes the two podcast recordings already in this library. They stay `linear` until
+    deliberately reclassified, because reclassifying requires a re-ingest — the stored timestamps
+    carry the old cumulative timeline, and a mode flip would reinterpret every one of them.
+    """
+    store = MetadataStore(old_database)
+    record = store.get_content("kessel")
+
+    assert record.content_type == "audiobook"
+    assert record.progress_mode == "linear"
+
+
+def test_adding_the_columns_is_idempotent(old_database):
+    from app.services.metadata_service import add_progress_columns
+
+    MetadataStore(old_database)
+    store = MetadataStore(old_database)
+    with store.connect() as connection:
+        assert add_progress_columns(connection) is False

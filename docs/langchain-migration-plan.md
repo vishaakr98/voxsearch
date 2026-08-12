@@ -22,6 +22,11 @@
 **Done, at least in part, in every phase:** **0, 0.5, 1, 2, 3, 4, 5, 6, 7, 8, 9**. Suite at
 **578 tests, ~17s, no model call** (was 392). Branch `refactor/langchain-migration`.
 
+**Phase 7 is now complete apart from its ablation:** the tools, four spoiler layers, budget-first
+router and the compiled loop all exist and are tested. What is missing is the *measurement* that
+would justify turning it on — `--ablate-agentic`, `no_tool_call_rate`, `mean_chunks_seen`, and cost
+per query. It ships off, as every unmeasured LLM stage in this project does.
+
 **Phase 6 caveat:** the checkpointer, the separate database and the turn-scope discipline are done
 and tested. `contextualise_query`, the `messages` channel and the history spoiler guard are not —
 they need an append-only message history, and adding that before the scope discipline it depends on
@@ -128,7 +133,12 @@ compatibility surfaces, `content_type`/`progress_mode`, episodic per-chapter tim
     a *correct* implementation. The signature of accumulation is **duplication** — the same
     fail-open string twice in one turn's list. Verified by removing `Overwrite` and watching the
     test fail with both warnings doubled.
-32. **Phase 9 step 5's `sweep.py` bug is at `:101`, not `:99`** — and it is worse than "a rubber
+33. **A test double that records only the latest value will pass the wrong assertions.** Twice
+    now: `bound_choices` had to become a *sequence* before "forcing is dropped after the first hop"
+    could mean anything (the last hop never forces, so recording only the latest made it vacuous),
+    and the same shape caught the `max_concurrency` cap test in Phase 8. When asserting that
+    something changes *between* calls, record every call.
+34. **Phase 9 step 5's `sweep.py` bug is at `:101`, not `:99`** — and it is worse than "a rubber
     stamp" in general: under `or` it is a rubber stamp for *exactly the two ablations this harness
     exists to run*, since reranking moves MRR and classification moves classifier accuracy, so each
     gets a free pass on the other's number. Now four outcomes with both deltas shown, plus an

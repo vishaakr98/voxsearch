@@ -152,6 +152,7 @@ def build_query_graph(
     rerank: bool | None = None,
     self_check: bool | None = None,
     llm_analysis: bool | None = None,
+    checkpointer=None,
 ):
     """Compiles the query pipeline.
 
@@ -205,4 +206,7 @@ def build_query_graph(
     graph.add_edge("spoiler_postcondition", END)
     graph.add_edge("no_content", END)
 
-    return graph.compile()
+    # **The None default is load-bearing.** A checkpointer makes `thread_id` mandatory — a bare
+    # `invoke(state)` raises — and ~20 tests plus three conftest fixtures call this graph bare.
+    # Only `deps.py` passes a saver, and only `routes.py` passes a thread_id.
+    return graph.compile(checkpointer=checkpointer)

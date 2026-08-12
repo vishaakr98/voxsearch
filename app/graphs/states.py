@@ -72,3 +72,98 @@ def new_query_state(
     }
     state.update(extra)  # type: ignore[typeddict-item]
     return state
+
+
+# ---------------------------------------------------------------------------- turn scope
+#
+# **The subtlest hazard a checkpointer introduces, and neither half of it raises.**
+#
+# A checkpointer makes state survive between turns on one thread, which is the point. Two
+# consequences follow that nothing warns you about:
+#
+#   1. `Annotated[list, operator.add]` channels **accumulate across turns**. Verified: the same
+#      graph invoked three times on one thread reports its one warning three times. Turn 5 would
+#      hand the caller turn 1's `warnings`.
+#   2. Unset `NotRequired` keys **persist**. Verified: turn 3 begins holding turn 2's
+#      `search_query`, so `faiss_search` would search the previous question before this turn's
+#      analysis had run. Silently, and with plausible-looking results.
+#
+# So every key must be classified, and `new_turn_state` must reset the turn-scoped ones explicitly
+# — reducer channels wrapped in `Overwrite([])`, because assigning `[]` to a reducer *appends* it.
+#
+# The classification is asserted rather than trusted: a test compares these tuples against the
+# TypedDict's own annotations, so a newly added key cannot be added without deciding which it is.
+# Same discipline as `assert_retrieval_order` — make the invariant fail loudly at test time rather
+# than silently at runtime.
+
+CONVERSATION_SCOPED: tuple[str, ...] = (
+    # Identity of the conversation itself. Constant for every turn on a thread.
+    "content_id",
+    "session_id",
+    "user_email",
+)
+
+TURN_SCOPED: tuple[str, ...] = (
+    # This turn's question and the listener's progress *at the time they asked it*. Progress is
+    # turn-scoped on purpose: a listener who rewinds must not be served the region they had when
+    # they were further ahead.
+    "query",
+    "until_chapter",
+    "until_time_seconds",
+    # Everything derived from that question.
+    "query_type",
+    "query_scope",
+    "top_k",
+    "permitted_cutoff",
+    "total_chunks",
+    "search_query",
+    "retrieved_chunks",
+    "relevant_chunks",
+    "dropped_chunks",
+    "requery_history",
+    "assembled_context",
+    "context_chunks",
+    "answer",
+    "generated",
+    "audio_references",
+    "self_check_results",
+    "check_feedback",
+    "errors",
+    "requery_count",
+    "retry_count",
+)
+
+# The two reducer channels. Assigning `[]` to one of these appends an empty list rather than
+# replacing the contents, which is exactly the trap — the reset has to say so explicitly.
+REDUCER_KEYS: tuple[str, ...] = ("errors", "requery_history")
+
+
+def new_turn_state(
+    query: str,
+    content_id: str,
+    until_chapter: int = 0,
+    until_time_seconds: float = 0.0,
+    **extra: Any,
+) -> QueryState:
+    """A fresh turn on an existing thread: every turn-scoped key reset, conversation keys left.
+
+    Use this instead of `new_query_state` whenever a `thread_id` is in play. `new_query_state` is
+    correct for a single-shot invoke with no checkpointer, where there is no previous turn to leak
+    from — and it stays, because ~20 tests and three fixtures call the graph bare.
+
+    The resets are explicit rather than derived from "everything not conversation-scoped", so that
+    adding a state key is a decision rather than an accident: the classification test fails until
+    the new key appears in one of the two tuples.
+    """
+    from langgraph.types import Overwrite
+
+    state = new_query_state(query, content_id, until_chapter, until_time_seconds)
+    for key in TURN_SCOPED:
+        if key in REDUCER_KEYS:
+            state[key] = Overwrite([])  # type: ignore[literal-required]
+        elif key not in state:
+            # A scalar left unset would persist from the previous turn; None is what every reader
+            # already treats as "not set this turn".
+            state[key] = None  # type: ignore[literal-required]
+    state.update(extra)  # type: ignore[typeddict-item]
+    return state

@@ -18,10 +18,16 @@ it uses OpenAI. Three things send data off the machine:
   request metadata to LangSmith — and prompts contain transcript excerpts, so that is the
   listener's audio leaving the machine. Off by default; see [Tracing](#tracing).
 
-Nothing leaves the machine on the ingestion path, but one thing stays on it that is worth knowing
-about: decoded transcripts are cached under `data/transcripts/` indefinitely, in plain text. That
-is the full text of every recording you have ingested, sitting beside the audio. It is derived
-data — deleting the directory costs the next ingestion a re-decode and nothing else.
+Nothing leaves the machine on the ingestion path, but two things stay on it that are worth knowing
+about. Decoded transcripts are cached under `data/transcripts/` indefinitely, in plain text — the
+full text of every recording you have ingested, sitting beside the audio. It is derived data, so
+deleting the directory costs the next ingestion a re-decode and nothing else.
+
+And with `VOXSEARCH_ENABLE_MULTI_TURN=true`, conversations are checkpointed to
+`data/conversations.db` and kept **indefinitely**. Those checkpoints hold the questions asked and
+the answers given, and an answer quotes the transcript — so this is a durable, growing record of
+what someone listened to and what they wanted to know about it. It is off by default. There is no
+retention or pruning story yet; deleting the file is currently the whole of it.
 
 **There is no longer a no-cloud option for answering.** The local provider has been removed
 rather than retained: maintaining two providers' worth of client, availability probing and test

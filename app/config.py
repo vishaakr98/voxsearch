@@ -195,6 +195,14 @@ class Settings(BaseSettings):
     data_dir: Path = PROJECT_ROOT / "data"
     faiss_store_dir: Path = PROJECT_ROOT / "faiss_store"
     database_path: Path = PROJECT_ROOT / "data" / "voxsearch.db"
+    # **Deliberately not database_path.** MetadataStore opens short-lived connections with a 30s
+    # timeout and no WAL, so a long-lived checkpointer write transaction would make an ingestion
+    # write block for thirty seconds and then fail. Different lifecycle too: conversations are
+    # prunable, the library is not.
+    checkpoint_path: Path = PROJECT_ROOT / "data" / "conversations.db"
+    # Multi-turn is off until it is measured, and it is a privacy decision as well as a quality
+    # one: checkpoints persist questions and answers containing transcript excerpts to local disk.
+    enable_multi_turn: bool = False
 
     upload_max_mb: int = 500
     allowed_audio_suffixes: str = ".mp3,.m4a,.m4b,.wav,.aiff,.aif,.flac,.ogg,.opus,.mp4"

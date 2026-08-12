@@ -94,8 +94,41 @@ class Services:
         """
         with self._graph_lock:
             if self._graph is None:
-                self._graph = build_query_graph(self.embedder, self.index_for, llm=self.llm)
+                self._graph = build_query_graph(
+                    self.embedder, self.index_for, llm=self.llm, checkpointer=self._checkpointer()
+                )
             return self._graph
+
+    def _checkpointer(self):
+        """A durable saver, or None when multi-turn is off.
+
+        **Not `MemorySaver`.** It dies with the process, and process death is a documented failure
+        mode here — `job_service.fail_orphaned` exists precisely because it happens. It is also not
+        shared with the separate Streamlit process. A conversation that evaporates on restart is
+        not memory.
+
+        Written to its own database rather than `database_path`: `MetadataStore` opens short-lived
+        connections with a 30s timeout and no WAL, so a long-lived checkpointer write transaction
+        would make an ingestion write block for thirty seconds and then fail.
+
+        Returns None when the flag is off, which is what keeps `thread_id` optional — a
+        checkpointer makes it mandatory, and every existing caller invokes the graph without one.
+        """
+        if not self.settings.enable_multi_turn:
+            return None
+        try:
+            from langgraph.checkpoint.sqlite import SqliteSaver
+        except ImportError:
+            logger.warning(
+                "enable_multi_turn is on but langgraph-checkpoint-sqlite is not installed; "
+                "answers will be single-turn"
+            )
+            return None
+        self.settings.checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+        import sqlite3
+
+        connection = sqlite3.connect(self.settings.checkpoint_path, check_same_thread=False)
+        return SqliteSaver(connection)
 
     def index_for(self, content_id: str) -> ContentIndex:
         """Cached index lookup, falling back to a rebuild from stored chunks.

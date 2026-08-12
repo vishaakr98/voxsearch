@@ -19,10 +19,14 @@
 
 ## 0. Execution record (updated 2026-08-12)
 
-**Done:** Phases 0, 1, 2, 3, **4**, **5**, **8 step 1**, and **9 step 5**. Suite at **480 tests,
-~15s, no model call** (was 392). Branch `refactor/langchain-migration`, one commit per phase.
+**Done:** Phases 0, 1, 2, 3, **4**, **5**, **8 (both steps)**, and **9 step 5**. Suite at **489
+tests, ~15s, no model call** (was 392). Branch `refactor/langchain-migration`, one commit per phase.
 
-**Not started:** Phase 0.5, Phase 6, Phase 7, Phase 8 step 2, the rest of Phase 9, Phase 10.
+**All three defects from §1 are now fixed.** Defect #1 in Phase 1, #2 in Phase 2, and #3 in Phase 8
+step 2 — one failed file no longer discards the transcripts that succeeded, and a partial book is
+never indexed.
+
+**Not started:** Phase 0.5, Phase 6, Phase 7, the rest of Phase 9, Phase 10.
 
 **Next:** Phase 0.5 (the `book` → `content` rename). Everything written since Phase 0 is in the old
 vocabulary — `transcript_cache.py`, `langchain_adapters.py` and five prompt templates — so §10's
@@ -56,7 +60,21 @@ ablations, which bill a real account and have now been deferred three times.
 13. **Phase 4 needs no `Services.retriever_for` LRU.** That LRU exists to avoid re-reading FAISS
     from disk; a retriever is a thin wrapper over an index the existing cache has already returned,
     so caching it caches nothing and adds a second invalidation path.
-14. **Phase 9 step 5's `sweep.py` bug is at `:101`, not `:99`** — and it is worse than "a rubber
+15. **Phase 8 step 2's `interrupt()` and checkpoint-resume have an unlisted dependency on Phase 6.**
+    Both need a durable saver. The graph shape, the fan-out isolation and `halt_for_resume` do not,
+    and were built; the two checkpointer-dependent items were not. Worth noting that the *user-visible*
+    resumability is already delivered without either — re-running is the resume, because step 1 put
+    the transcripts on disk.
+16. **The fan-in reloads transcripts from the cache, which couples the graph to it.** That is the
+    intended design (V23: keep transcripts out of state, and the plan says the cache and the
+    checkpointer become the same substrate) but it has a sharp edge: a transcriber declaring no
+    `transcript_model` disables the cache and strands every branch's work. A missing attribute must
+    not become a failed ingestion, so an undeclared mode now falls back to a stable placeholder key.
+17. **Do not let the `max_concurrency` test assert only an upper bound.** `max(peak) <= cap` passes
+    just as happily when the fan-out has stopped being concurrent at all — which is the 1.44x
+    regression wearing the cap's clothes. Assert equality. Measured here: observed peak tracks the
+    cap exactly at 1, 2 and 4, with wall time scaling accordingly.
+18. **Phase 9 step 5's `sweep.py` bug is at `:101`, not `:99`** — and it is worse than "a rubber
     stamp" in general: under `or` it is a rubber stamp for *exactly the two ablations this harness
     exists to run*, since reranking moves MRR and classification moves classifier accuracy, so each
     gets a free pass on the other's number. Now four outcomes with both deltas shown, plus an

@@ -19,17 +19,24 @@
 
 ## 0. Execution record (updated 2026-08-12)
 
-**Done:** Phases **0, 0.5, 1, 2, 3, 4, 5, 8 (both steps)** and **9 (steps 5-9)**. Suite at **547
-tests, ~17s, no model call** (was 392). Branch `refactor/langchain-migration`, one commit per phase.
+**Done:** Phases **0, 0.5, 1, 2, 3, 4, 5, 7, 8 (both steps)** and **9 (steps 5-9)**. Suite at
+**565 tests, ~18s, no model call** (was 392). Branch `refactor/langchain-migration`, one commit
+per phase.
 
 **All three defects from §1 are now fixed.** Defect #1 in Phase 1, #2 in Phase 2, and #3 in Phase 8
 step 2 — one failed file no longer discards the transcripts that succeeded, and a partial book is
 never indexed.
 
-**Not started:** Phase 6, Phase 7, Phase 10, and Phase 9's LangSmith-SDK adoption (steps 1-4 and
-10 — `langsmith_dataset.py`, `evaluators.py`, the `evaluate(...)` offline call and its guard test).
+**Not started:** Phase 6, Phase 10, and Phase 9's LangSmith-SDK adoption (steps 1-4 and 10 —
+`langsmith_dataset.py`, `evaluators.py`, the `evaluate(...)` offline call and its guard test).
 Steps 6-9 landed without it: the evaluators and the pipeline mode are the part that produces
 numbers, and they needed no new dependency.
+
+**Phase 7 caveat:** the tools, the four spoiler layers and the budget-first router are built and
+tested, but they are **not yet wired into a running agent graph** — no `START -> agent <-> tools`
+loop is compiled, and `enable_agentic_retrieval` gates nothing yet because nothing reads it. The
+safety machinery is the part that had to be right first; assembling the loop and the ablation
+(`--ablate-agentic`, `no_tool_call_rate`, `tool_choice` forcing the first hop) is what remains.
 
 Phase 0.5 is complete: vocabulary, the SQLite migration with its down-migration, both API
 compatibility surfaces, `content_type`/`progress_mode`, episodic per-chapter timelines, mode-aware
@@ -107,7 +114,12 @@ compatibility surfaces, `content_type`/`progress_mode`, episodic per-chapter tim
     only when retrieval returns nothing, and every earlier chunk is still retrievable — the
     dataset docstring says so. Evidence that the bounds reached the graph is that bounded variants
     see *fewer chunks*, not that any returns `no_content`.
-28. **Phase 9 step 5's `sweep.py` bug is at `:101`, not `:99`** — and it is worse than "a rubber
+29. **V30 is stricter than it sounds: a `@tool` with a `ToolRuntime` parameter cannot be invoked
+    standalone at all**, not merely `ToolNode`. `tool.invoke(..., context=...)` raises a pydantic
+    "Field required" for `runtime`, because the runtime is populated by the graph. Every tool test
+    must route through a compiled graph — testing them outside one is testing a configuration that
+    never runs.
+30. **Phase 9 step 5's `sweep.py` bug is at `:101`, not `:99`** — and it is worse than "a rubber
     stamp" in general: under `or` it is a rubber stamp for *exactly the two ablations this harness
     exists to run*, since reranking moves MRR and classification moves classifier accuracy, so each
     gets a free pass on the other's number. Now four outcomes with both deltas shown, plus an

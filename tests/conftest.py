@@ -112,9 +112,9 @@ def kessel_index(embedder, kessel_chunks):
 
 @pytest.fixture(scope="session")
 def index_provider(kessel_index):
-    def provide(book_id: str):
-        if book_id != "kessel-point":
-            raise KeyError(book_id)
+    def provide(content_id: str):
+        if content_id != "kessel-point":
+            raise KeyError(content_id)
         return kessel_index
 
     return provide
@@ -289,7 +289,7 @@ def answering_graph(embedder, index_provider, scripted_llm):
 
 @pytest.fixture(scope="session")
 def late_start_graph(embedder):
-    """A book whose first chunk starts at 10s, so until_time_seconds below that excludes
+    """A content whose first chunk starts at 10s, so until_time_seconds below that excludes
     everything. The Kessel fixture cannot reach a zero cutoff because its first chunk
     starts at 0.0."""
     from app.graphs.query_graph import build_query_graph
@@ -300,4 +300,4 @@ def late_start_graph(embedder):
         Chunk("the ship struck the outer shoal", 2, 20.0, 24.0, 7, 1),
     ]
     index = build_index(chunks, embedder.encode([c.text for c in chunks]), embedder.model_name)
-    return build_query_graph(embedder, lambda book_id: index)
+    return build_query_graph(embedder, lambda content_id: index)

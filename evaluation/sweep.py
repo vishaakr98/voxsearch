@@ -222,7 +222,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     configs = grid(**axes)
     results = sweep(segments, dataset, configs, llm=llm)
 
-    print(f"{len(dataset.questions)} questions, book_id={dataset.book_id}\n")
+    print(f"{len(dataset.questions)} questions, content_id={dataset.content_id}\n")
     print(format_table(results))
     if any(result.unanswerable for result in results):
         print("\nunanswerable (labelling bugs, excluded from scores):")

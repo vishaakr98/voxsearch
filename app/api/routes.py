@@ -11,13 +11,13 @@ from typing import Annotated
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 
-from app.api.deps import Services, get_services, make_book_id
+from app.api.deps import Services, get_services, make_content_id
 from app.api.models import (
     AskRequest,
     AudioFile,
     AskResponse,
-    BookDetail,
-    BookSummary,
+    ContentDetail,
+    ContentSummary,
     ChapterSummary,
     HealthResponse,
     IndexStats,
@@ -28,10 +28,10 @@ from app.api.models import (
 from app.nodes.chunking.chapter_detect import detect_chapters
 from app.graphs.states import new_query_state
 from app.nodes.generation.self_check import citations
-from app.services.ingestion import IngestionError, ingest_book
+from app.services.ingestion import IngestionError, ingest_content
 from app.services.job_service import JobRecord
 from app.services.llm_service import llm_available
-from app.services.metadata_service import BookRecord
+from app.services.metadata_service import ContentRecord
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -39,12 +39,12 @@ router = APIRouter()
 Deps = Annotated[Services, Depends(get_services)]
 
 
-def in_book_order(paths) -> list[Path]:
-    """The single ordering rule for a book's audio files.
+def in_content_order(paths) -> list[Path]:
+    """The single ordering rule for a recording's audio files.
 
     Ingestion, the audio listing, and reprocessing must agree, or the same file is assigned
     different chapter numbers by different code paths — playback links point at the wrong file and
-    reprocessing reshuffles the book. Sorting by filename is chosen over upload order because
+    reprocessing reshuffles the recording. Sorting by filename is chosen over upload order because
     upload order is not persisted, so honouring it at ingest and losing it everywhere else would be
     worse than ignoring it consistently.
 
@@ -56,7 +56,7 @@ def in_book_order(paths) -> list[Path]:
 def job_response(job: JobRecord) -> JobResponse:
     return JobResponse(
         job_id=job.job_id,
-        book_id=job.book_id,
+        content_id=job.content_id,
         title=job.title,
         user_email=job.user_email,
         status=job.status,
@@ -82,7 +82,7 @@ def health(services: Deps) -> HealthResponse:
         llm_model=services.settings.llm_model_in_use,
         llm_available=llm_available(services.llm),
         transcription_model=services.settings.whisper_model,
-        books=services.metadata.count_books(),
+        content=services.metadata.count_content(),
     )
 
 
@@ -98,20 +98,20 @@ def upload_audio(
 ) -> UploadResponse:
     """Accepts audio, then transcribes and indexes it in the background.
 
-    Returns 202 rather than 200: transcription of a whole book runs for tens of minutes — measured
+    Returns 202 rather than 200: transcription of a whole recording runs for tens of minutes — measured
     at 11.6x realtime sustained, so about an hour for a twelve-hour audiobook. Holding the request
     open would time out and tell the caller nothing about progress.
 
-    `fast` selects batched decoding for this book, roughly halving that at the cost of coarser
+    `fast` selects batched decoding for this recording, roughly halving that at the cost of coarser
     segments: a citation can then start playback up to ~26s before the line it quotes, against ~4s.
-    Per book because it is a per-book judgement — a reference work wants the precision, a long
+    Per recording because it is a per-recording judgement — a reference work wants the precision, a long
     series probably wants the throughput.
     """
     if not files:
         raise HTTPException(status_code=400, detail="no files supplied")
 
-    book_id = make_book_id(title)
-    destination = services.upload_dir_for(book_id)
+    content_id = make_content_id(title)
+    destination = services.upload_dir_for(content_id)
     destination.mkdir(parents=True, exist_ok=True)
 
     limit = services.settings.upload_max_mb * 1024 * 1024
@@ -152,13 +152,13 @@ def upload_audio(
         shutil.rmtree(destination, ignore_errors=True)
         raise
 
-    ordered = in_book_order(saved)
-    job = services.jobs.create(book_id=book_id, title=title, user_email=user_email)
+    ordered = in_content_order(saved)
+    job = services.jobs.create(content_id=content_id, title=title, user_email=user_email)
     background.add_task(
         run_ingestion,
         services,
         job.job_id,
-        book_id,
+        content_id,
         title,
         author,
         user_email,
@@ -167,41 +167,41 @@ def upload_audio(
     )
     return UploadResponse(
         job_id=job.job_id,
-        book_id=book_id,
+        content_id=content_id,
         files=[path.name for path in ordered],
         message="accepted; poll /jobs/{job_id} for progress",
     )
 
 
-@router.post("/process-audio/{book_id}", response_model=UploadResponse, status_code=202)
-def process_audio(services: Deps, background: BackgroundTasks, book_id: str) -> UploadResponse:
-    """Re-runs ingestion over audio already uploaded for a book.
+@router.post("/process-audio/{content_id}", response_model=UploadResponse, status_code=202)
+def process_audio(services: Deps, background: BackgroundTasks, content_id: str) -> UploadResponse:
+    """Re-runs ingestion over audio already uploaded for a recording.
 
     Useful after changing chunk size or the embedding model, which requires re-chunking and
     re-embedding but not re-uploading. The specification pairs this with /upload-audio as a
     separate trigger step; making it a re-processing entry point is more useful than requiring
     two calls to ingest once.
     """
-    book = services.metadata.get_book(book_id)
-    audio = in_book_order(
+    content = services.metadata.get_content(content_id)
+    audio = in_content_order(
         path
-        for path in services.upload_dir_for(book_id).glob("*")
+        for path in services.upload_dir_for(content_id).glob("*")
         if path.suffix.lower() in services.settings.audio_suffixes
     )
     if not audio:
-        raise HTTPException(status_code=404, detail=f"no stored audio for book {book_id!r}")
+        raise HTTPException(status_code=404, detail=f"no stored audio for content {content_id!r}")
 
-    title = book.title if book else book_id
-    author = book.author if book else ""
-    user_email = book.user_email if book else ""
+    title = content.title if content else content_id
+    author = content.author if content else ""
+    user_email = content.user_email if content else ""
 
-    job = services.jobs.create(book_id=book_id, title=title, user_email=user_email)
+    job = services.jobs.create(content_id=content_id, title=title, user_email=user_email)
     background.add_task(
-        run_ingestion, services, job.job_id, book_id, title, author, user_email, audio
+        run_ingestion, services, job.job_id, content_id, title, author, user_email, audio
     )
     return UploadResponse(
         job_id=job.job_id,
-        book_id=book_id,
+        content_id=content_id,
         files=[path.name for path in audio],
         message="reprocessing; poll /jobs/{job_id} for progress",
     )
@@ -210,7 +210,7 @@ def process_audio(services: Deps, background: BackgroundTasks, book_id: str) -> 
 def run_ingestion(
     services: Services,
     job_id: str,
-    book_id: str,
+    content_id: str,
     title: str,
     author: str,
     user_email: str,
@@ -219,9 +219,9 @@ def run_ingestion(
 ) -> None:
     """Background worker. Never raises: an unhandled error would leave the job 'running' forever."""
     try:
-        result = ingest_book(
+        result = ingest_content(
             audio_paths=audio,
-            book_id=book_id,
+            content_id=content_id,
             title=title,
             embedder=services.embedder,
             transcriber=services.transcriber_for(batch_size),
@@ -232,7 +232,7 @@ def run_ingestion(
             user_email=user_email,
             on_stage=lambda stage, detail: services.jobs.advance(job_id, stage, detail),
         )
-        services.invalidate(book_id)
+        services.invalidate(content_id)
         detail = f"{result.chunk_count} chunks across {result.chapter_count} chapter(s)"
         if result.warnings:
             detail += f"; {len(result.warnings)} quality warning(s): {result.warnings[0]}"
@@ -240,7 +240,7 @@ def run_ingestion(
     except IngestionError as error:
         services.jobs.fail(job_id, str(error))
     except Exception as error:  # noqa: BLE001 - a job must always reach a terminal state
-        logger.exception("ingestion failed for %s", book_id)
+        logger.exception("ingestion failed for %s", content_id)
         services.jobs.fail(job_id, f"{type(error).__name__}: {error}")
 
 
@@ -257,47 +257,55 @@ def list_jobs(services: Deps, email: str) -> list[JobResponse]:
     return [job_response(job) for job in services.jobs.list_for_user(email)]
 
 
-@router.get("/books", response_model=list[BookSummary])
-def list_books(services: Deps, user_email: str | None = None) -> list[BookSummary]:
+# `/books` stays for one release. The frontend in this repo is updated in the same commit, so the
+# alias is for clients outside it — and `include_in_schema=False` keeps the deprecated spelling out
+# of the OpenAPI document, so nothing new is written against it.
+@router.get("/books", response_model=list[ContentSummary], include_in_schema=False, deprecated=True)
+@router.get("/content", response_model=list[ContentSummary])
+def list_content(services: Deps, user_email: str | None = None) -> list[ContentSummary]:
     return [
-        BookSummary(
-            book_id=book.book_id,
-            title=book.title,
-            author=book.author,
-            chapter_count=book.chapter_count,
-            chunk_count=book.chunk_count,
-            duration_seconds=book.duration_seconds,
-            created_at=book.created_at,
+        ContentSummary(
+            content_id=content.content_id,
+            title=content.title,
+            author=content.author,
+            chapter_count=content.chapter_count,
+            chunk_count=content.chunk_count,
+            duration_seconds=content.duration_seconds,
+            created_at=content.created_at,
         )
-        for book in services.metadata.list_books(user_email)
+        for content in services.metadata.list_content(user_email)
     ]
 
 
-@router.get("/books/{book_id}", response_model=BookDetail)
-def get_book(services: Deps, book_id: str) -> BookDetail:
-    book = services.metadata.get_book(book_id)
-    if book is None:
-        raise HTTPException(status_code=404, detail=f"unknown book {book_id!r}")
-    return BookDetail(
-        book_id=book.book_id,
-        title=book.title,
-        author=book.author,
-        chapter_count=book.chapter_count,
-        chunk_count=book.chunk_count,
-        duration_seconds=book.duration_seconds,
-        created_at=book.created_at,
-        embedding_model=book.embedding_model,
-        transcription_model=book.transcription_model,
-        chapters=[ChapterSummary(**row) for row in services.metadata.get_chapters(book_id)],
+@router.get(
+    "/books/{content_id}", response_model=ContentDetail, include_in_schema=False, deprecated=True
+)
+@router.get("/content/{content_id}", response_model=ContentDetail)
+def get_content(services: Deps, content_id: str) -> ContentDetail:
+    content = services.metadata.get_content(content_id)
+    if content is None:
+        raise HTTPException(status_code=404, detail=f"unknown content {content_id!r}")
+    return ContentDetail(
+        content_id=content.content_id,
+        title=content.title,
+        author=content.author,
+        chapter_count=content.chapter_count,
+        chunk_count=content.chunk_count,
+        duration_seconds=content.duration_seconds,
+        created_at=content.created_at,
+        embedding_model=content.embedding_model,
+        transcription_model=content.transcription_model,
+        chapters=[ChapterSummary(**row) for row in services.metadata.get_chapters(content_id)],
     )
 
 
-@router.delete("/books/{book_id}", status_code=204)
-def delete_book(services: Deps, book_id: str) -> None:
-    if not services.metadata.delete_book(book_id):
-        raise HTTPException(status_code=404, detail=f"unknown book {book_id!r}")
-    services.invalidate(book_id)
-    shutil.rmtree(services.settings.faiss_store_dir / book_id, ignore_errors=True)
+@router.delete("/books/{content_id}", status_code=204, include_in_schema=False, deprecated=True)
+@router.delete("/content/{content_id}", status_code=204)
+def delete_content(services: Deps, content_id: str) -> None:
+    if not services.metadata.delete_content(content_id):
+        raise HTTPException(status_code=404, detail=f"unknown content {content_id!r}")
+    services.invalidate(content_id)
+    shutil.rmtree(services.settings.faiss_store_dir / content_id, ignore_errors=True)
 
 
 def cited_references(answer: str, references: list[dict]) -> list[dict]:
@@ -325,12 +333,12 @@ def ask(services: Deps, request: AskRequest) -> AskResponse:
     so declaring it `async def` would block the event loop for the whole request and stall every
     other caller. Starlette runs sync endpoints in a threadpool instead.
     """
-    if services.metadata.get_book(request.book_id) is None:
-        raise HTTPException(status_code=404, detail=f"unknown book {request.book_id!r}")
+    if services.metadata.get_content(request.content_id) is None:
+        raise HTTPException(status_code=404, detail=f"unknown content {request.content_id!r}")
 
     state = new_query_state(
         query=request.query,
-        book_id=request.book_id,
+        content_id=request.content_id,
         until_chapter=request.until_chapter,
         until_time_seconds=request.until_time_seconds,
         session_id=request.session_id,
@@ -341,7 +349,7 @@ def ask(services: Deps, request: AskRequest) -> AskResponse:
     try:
         final = services.graph.invoke(state, config=graph_config(request, streamed=False))
     except KeyError:
-        raise HTTPException(status_code=404, detail=f"no index for book {request.book_id!r}")
+        raise HTTPException(status_code=404, detail=f"no index for content {request.content_id!r}")
     elapsed = time.perf_counter() - started
 
     return build_ask_response(final, elapsed)
@@ -355,9 +363,9 @@ def graph_config(request: AskRequest, streamed: bool) -> dict:
     it is already the graph's input, and repeating it would send it twice.
     """
     return {
-        "run_name": f"ask:{request.book_id}",
+        "run_name": f"ask:{request.content_id}",
         "metadata": {
-            "book_id": request.book_id,
+            "content_id": request.content_id,
             "until_chapter": request.until_chapter,
             "until_time_seconds": request.until_time_seconds,
             "session_id": request.session_id,
@@ -413,12 +421,12 @@ async def ask_stream(services: Deps, request: AskRequest) -> StreamingResponse:
     forward events while the pipeline is still working — where `/qa/ask` has nothing to forward and
     stays sync so Starlette's threadpool absorbs the blocking call.
     """
-    if services.metadata.get_book(request.book_id) is None:
-        raise HTTPException(status_code=404, detail=f"unknown book {request.book_id!r}")
+    if services.metadata.get_content(request.content_id) is None:
+        raise HTTPException(status_code=404, detail=f"unknown content {request.content_id!r}")
 
     state = new_query_state(
         query=request.query,
-        book_id=request.book_id,
+        content_id=request.content_id,
         until_chapter=request.until_chapter,
         until_time_seconds=request.until_time_seconds,
         session_id=request.session_id,
@@ -468,9 +476,9 @@ async def ask_stream(services: Deps, request: AskRequest) -> StreamingResponse:
                         yield event("token", chunk.text)
             yield event("done", build_ask_response(final, time.perf_counter() - started).model_dump())
         except KeyError:
-            yield event("error", f"no index for book {request.book_id!r}")
+            yield event("error", f"no index for content {request.content_id!r}")
         except Exception as error:  # noqa: BLE001 - the stream must always terminate
-            logger.exception("streaming ask failed for %s", request.book_id)
+            logger.exception("streaming ask failed for %s", request.content_id)
             yield event("error", f"{type(error).__name__}: {error}")
 
     return StreamingResponse(
@@ -482,20 +490,20 @@ async def ask_stream(services: Deps, request: AskRequest) -> StreamingResponse:
     )
 
 
-def stats_from_metadata(services: Services, book: BookRecord, chapters: list[int]) -> IndexStats:
+def stats_from_metadata(services: Services, content: ContentRecord, chapters: list[int]) -> IndexStats:
     """Index statistics without touching the index.
 
-    Dimension comes from the live embedder rather than the stored vectors. A book embedded by a
+    Dimension comes from the live embedder rather than the stored vectors. A recording embedded by a
     different model would report today's width, which is a cosmetic inaccuracy in a stats view and
     the price of not loading the index to find out.
     """
     return IndexStats(
-        book_id=book.book_id,
-        vectors=book.chunk_count,
+        content_id=content.content_id,
+        vectors=content.chunk_count,
         dimension=services.embedder.dimension,
-        embedding_model=book.embedding_model or services.embedder.model_name,
+        embedding_model=content.embedding_model or services.embedder.model_name,
         chapters=chapters,
-        duration_seconds=book.duration_seconds,
+        duration_seconds=content.duration_seconds,
     )
 
 
@@ -503,40 +511,46 @@ def stats_from_metadata(services: Services, book: BookRecord, chapters: list[int
 def index_stats(services: Deps) -> list[IndexStats]:
     """Served from SQLite, which already holds every field this returns.
 
-    Reading the indexes here meant one load per book into a cache nothing evicts, so opening the
+    Reading the indexes here meant one load per recording into a cache nothing evicts, so opening the
     admin page pulled the whole library into memory. Worse, `index_for` rebuilds when an index file
-    is missing — so a single GET could re-embed every book in the library, synchronously, inside
+    is missing — so a single GET could re-embed every recording in the library, synchronously, inside
     the request.
     """
-    chapters = services.metadata.chapters_by_book()
+    chapters = services.metadata.chapters_by_content()
     return [
-        stats_from_metadata(services, book, chapters.get(book.book_id, []))
-        for book in services.metadata.list_books()
+        stats_from_metadata(services, content, chapters.get(content.content_id, []))
+        for content in services.metadata.list_content()
     ]
 
 
-@router.get("/vector-db/stats/{book_id}", response_model=IndexStats)
-def index_stats_for(services: Deps, book_id: str) -> IndexStats:
-    book = services.metadata.get_book(book_id)
-    if book is None:
-        raise HTTPException(status_code=404, detail=f"no index for book {book_id!r}")
-    chapters = [row["chapter_id"] for row in services.metadata.get_chapters(book_id)]
-    return stats_from_metadata(services, book, chapters)
+@router.get("/vector-db/stats/{content_id}", response_model=IndexStats)
+def index_stats_for(services: Deps, content_id: str) -> IndexStats:
+    content = services.metadata.get_content(content_id)
+    if content is None:
+        raise HTTPException(status_code=404, detail=f"no index for content {content_id!r}")
+    chapters = [row["chapter_id"] for row in services.metadata.get_chapters(content_id)]
+    return stats_from_metadata(services, content, chapters)
 
 
-@router.get("/books/{book_id}/audio", response_model=list[AudioFile])
-def list_audio(services: Deps, book_id: str) -> list[AudioFile]:
-    """The audio files stored for a book, with the chapter each maps to.
+@router.get(
+    "/books/{content_id}/audio",
+    response_model=list[AudioFile],
+    include_in_schema=False,
+    deprecated=True,
+)
+@router.get("/content/{content_id}/audio", response_model=list[AudioFile])
+def list_audio(services: Deps, content_id: str) -> list[AudioFile]:
+    """The audio files stored for a recording, with the chapter each maps to.
 
     Exposed so the frontend can be a pure HTTP client: playback needs the bytes, and sharing a
     volume between processes would tie the two together for no benefit.
     """
-    if services.metadata.get_book(book_id) is None:
-        raise HTTPException(status_code=404, detail=f"unknown book {book_id!r}")
+    if services.metadata.get_content(content_id) is None:
+        raise HTTPException(status_code=404, detail=f"unknown content {content_id!r}")
 
-    paths = in_book_order(
+    paths = in_content_order(
         path
-        for path in services.upload_dir_for(book_id).glob("*")
+        for path in services.upload_dir_for(content_id).glob("*")
         if path.suffix.lower() in services.settings.audio_suffixes
     )
     chapters = detect_chapters(paths)
@@ -546,8 +560,9 @@ def list_audio(services: Deps, book_id: str) -> list[AudioFile]:
     ]
 
 
-@router.get("/books/{book_id}/audio/{filename}")
-def stream_audio(services: Deps, book_id: str, filename: str) -> FileResponse:
+@router.get("/books/{content_id}/audio/{filename}", include_in_schema=False, deprecated=True)
+@router.get("/content/{content_id}/audio/{filename}")
+def stream_audio(services: Deps, content_id: str, filename: str) -> FileResponse:
     """Serves one stored audio file.
 
     `filename` is reduced to its basename before use: it arrives from a URL, and joining a
@@ -558,9 +573,9 @@ def stream_audio(services: Deps, book_id: str, filename: str) -> FileResponse:
     if Path(safe).suffix.lower() not in services.settings.audio_suffixes:
         raise HTTPException(status_code=404, detail="not an audio file")
 
-    path = services.upload_dir_for(book_id) / safe
+    path = services.upload_dir_for(content_id) / safe
     if not path.is_file():
-        raise HTTPException(status_code=404, detail=f"no audio {safe!r} for book {book_id!r}")
+        raise HTTPException(status_code=404, detail=f"no audio {safe!r} for content {content_id!r}")
     # Derived, not hardcoded: a browser told an AIFF or FLAC file is audio/mpeg will refuse to
     # play it, which would break the citation playback this endpoint exists for.
     media_type = mimetypes.guess_type(safe)[0] or "application/octet-stream"

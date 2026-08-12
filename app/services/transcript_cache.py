@@ -10,7 +10,7 @@ half is making the job resumable at all, which is the ingestion graph. A cache i
 own because re-running ingestion is already how you retry: with the transcripts on disk the
 second run skips straight past the expensive stage.
 
-It also makes `/process-audio/{book_id}` do what its docstring has always claimed — re-chunk and
+It also makes `/process-audio/{content_id}` do what its docstring has always claimed — re-chunk and
 re-embed without re-transcribing — instead of silently paying for the transcription again.
 
 **The cache key is the whole design.** Serving a stale transcript is worse than serving none: it
@@ -20,8 +20,8 @@ the spoiler filter — is computed from it. So the key is
 
 - `transcript_model` already encodes the decoding mode, `faster-whisper-base` against
   `faster-whisper-base-batched8`. A `fast=true` re-run therefore **misses on purpose**: batched
-  decoding produces coarser segments, and the repo is explicit that a book ingested one way is
-  not interchangeable with the same book ingested the other.
+  decoding produces coarser segments, and the repo is explicit that a recording ingested one way is
+  not interchangeable with the same recording ingested the other.
 - `size` and `mtime` catch a file replaced under the same name, which is exactly what happens
   when someone re-uploads a corrected recording.
 
@@ -44,14 +44,14 @@ logger = logging.getLogger(__name__)
 FORMAT = 1
 
 
-def _entry_path(root: Path, book_id: str, source: Path, transcript_model: str) -> Path:
+def _entry_path(root: Path, content_id: str, source: Path, transcript_model: str) -> Path:
     """One file per (source file, decoding mode).
 
     The model goes in the filename rather than only in the payload so both modes can be cached
     side by side — someone comparing fast against precise ingestion pays for each decode once,
     not once per switch.
     """
-    return root / book_id / f"{source.name}.{transcript_model}.json"
+    return root / content_id / f"{source.name}.{transcript_model}.json"
 
 
 def _fingerprint(source: Path) -> dict:
@@ -61,14 +61,14 @@ def _fingerprint(source: Path) -> dict:
     return {"name": source.name, "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
 
 
-def load(root: Path, book_id: str, source: Path, transcript_model: str) -> Transcript | None:
+def load(root: Path, content_id: str, source: Path, transcript_model: str) -> Transcript | None:
     """The cached transcript for this exact file and decoding mode, or None.
 
     Never raises. A corrupt, truncated or unreadable entry is a cache miss — the audio is still
     there and re-decoding is always correct, so there is no failure here worth propagating into
     an ingestion.
     """
-    path = _entry_path(root, book_id, source, transcript_model)
+    path = _entry_path(root, content_id, source, transcript_model)
     if not path.is_file():
         return None
 
@@ -104,7 +104,7 @@ def load(root: Path, book_id: str, source: Path, transcript_model: str) -> Trans
 
 
 def store(
-    root: Path, book_id: str, source: Path, transcript_model: str, transcript: Transcript
+    root: Path, content_id: str, source: Path, transcript_model: str, transcript: Transcript
 ) -> None:
     """Writes the transcript, atomically. Never raises.
 
@@ -117,7 +117,7 @@ def store(
     caller's work is done. It costs the next run a decode, which is what would have happened
     anyway.
     """
-    path = _entry_path(root, book_id, source, transcript_model)
+    path = _entry_path(root, content_id, source, transcript_model)
     payload = {
         "format": FORMAT,
         "source": _fingerprint(source),

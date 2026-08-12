@@ -185,7 +185,7 @@ def test_a_single_word_longer_than_the_budget_still_terminates(tokenizer):
 
 def test_an_oversized_word_is_trimmed_rather_than_dropped(tokenizer):
     """Popping the last word until the text fits used to empty the list for a single oversized
-    word, and the caller skips an empty body — so the text left the book with nothing logged.
+    word, and the caller skips an empty body — so the text left the recording with nothing logged.
     Cutting inside the word keeps it, and the budget still holds."""
     chunker = Chunker(tokenizer, size_tokens=8, overlap_tokens=0)
     kept = chunker._fit_budget("abcdefghij" * 9)

@@ -21,7 +21,7 @@ STAGES = ("queued", "transcribing", "validating", "chunking", "embedding", "inde
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
     job_id     TEXT PRIMARY KEY,
-    book_id    TEXT NOT NULL,
+    content_id    TEXT NOT NULL,
     title      TEXT NOT NULL DEFAULT '',
     user_email TEXT NOT NULL DEFAULT '',
     status     TEXT NOT NULL,
@@ -39,7 +39,7 @@ CREATE INDEX IF NOT EXISTS jobs_by_user ON jobs(user_email, created_at);
 @dataclass(frozen=True)
 class JobRecord:
     job_id: str
-    book_id: str
+    content_id: str
     title: str
     user_email: str
     status: str
@@ -68,11 +68,23 @@ def now() -> str:
 
 
 class JobStore:
+    @staticmethod
+    def _migrate(connection) -> None:
+        """`jobs.book_id` -> `content_id`. Same reasoning as the metadata store's migration.
+
+        Separate from it because the two stores share a file but not a schema, and a job row is
+        disposable — a failure here costs a job history, not a library.
+        """
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(jobs)")}
+        if "book_id" in columns and "content_id" not in columns:
+            connection.execute("ALTER TABLE jobs RENAME COLUMN book_id TO content_id")
+
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as connection:
             connection.executescript(SCHEMA)
+            self._migrate(connection)
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
@@ -84,15 +96,15 @@ class JobStore:
         finally:
             connection.close()
 
-    def create(self, book_id: str, title: str = "", user_email: str = "") -> JobRecord:
+    def create(self, content_id: str, title: str = "", user_email: str = "") -> JobRecord:
         job_id = uuid.uuid4().hex
         timestamp = now()
         with self.connect() as connection:
             connection.execute(
-                """INSERT INTO jobs (job_id, book_id, title, user_email, status, stage,
+                """INSERT INTO jobs (job_id, content_id, title, user_email, status, stage,
                        created_at, updated_at)
                    VALUES (?,?,?,?,?,?,?,?)""",
-                (job_id, book_id, title, user_email, QUEUED, "queued", timestamp, timestamp),
+                (job_id, content_id, title, user_email, QUEUED, "queued", timestamp, timestamp),
             )
         return self.get(job_id)  # type: ignore[return-value]
 

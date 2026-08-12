@@ -19,7 +19,7 @@ from langchain_core.language_models import BaseChatModel
 from app.services.llm_service import UnavailableChatModel
 
 NO_CONTENT_MESSAGE = (
-    "Nothing in the part of this book you have listened to so far covers that. "
+    "Nothing in the part of this recording you have listened to so far covers that. "
     "The answer may appear later on."
 )
 
@@ -55,7 +55,7 @@ def route_on_context(state: QueryState) -> str:
 
     A requery is also skipped when retrieval already returned everything the listener is allowed
     to see: rewriting the query cannot surface a chunk that does not exist. Without this, a
-    listener early in a book burns two rewrites on a region holding fewer chunks than
+    listener early in a recording burns two rewrites on a region holding fewer chunks than
     min_relevant_chunks — measured against a one-chunk chapter, where top_k climbed to 13 for
     nothing.
     """
@@ -125,7 +125,7 @@ def make_spoiler_postcondition(index_provider: IndexProvider):
 
     def spoiler_postcondition(state: QueryState) -> dict:
         assert_within_permitted_region(
-            index_provider(state["book_id"]),
+            index_provider(state["content_id"]),
             state.get("context_chunks") or [],
             until_chapter=state.get("until_chapter", 0),
             until_time_seconds=state.get("until_time_seconds", 0.0),

@@ -14,7 +14,7 @@ from app.config import Settings, get_settings
 from app.graphs.query_graph import build_query_graph
 from app.nodes.embedding.embed import Embedder
 from app.nodes.transcription.transcribe import WhisperTranscriber
-from app.services.faiss_service import BookIndex, load_index
+from app.services.faiss_service import ContentIndex, load_index
 from app.services.ingestion import rebuild_index
 
 from app.services.job_service import JobStore
@@ -26,13 +26,13 @@ logger = logging.getLogger(__name__)
 SLUG = re.compile(r"[^a-z0-9]+")
 
 
-def make_book_id(title: str) -> str:
+def make_content_id(title: str) -> str:
     """A readable, unique directory-safe id.
 
     Readable because it becomes a path under faiss_store/ that a human may need to inspect;
     suffixed because two uploads of the same title must not overwrite each other.
     """
-    slug = SLUG.sub("-", title.lower()).strip("-") or "book"
+    slug = SLUG.sub("-", title.lower()).strip("-") or "content"
     return f"{slug[:48]}-{uuid.uuid4().hex[:8]}"
 
 
@@ -41,7 +41,7 @@ class Services:
     """Everything expensive, constructed once per process.
 
     The embedder is ~90 MB and Whisper ~140 MB; loading either per request would dominate
-    latency. Indexes are cached per book because reading one from disk on every question is
+    latency. Indexes are cached per recording because reading one from disk on every question is
     wasted work when the file has not changed.
     """
 
@@ -52,7 +52,7 @@ class Services:
     llm: BaseChatModel
     # No transcriber field: Whisper belongs to the job that needs it, not to the container. See
     # transcriber_for.
-    _indexes: dict[str, BookIndex] = field(default_factory=dict)
+    _indexes: dict[str, ContentIndex] = field(default_factory=dict)
     _graph: object | None = None
     _graph_lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -74,7 +74,7 @@ class Services:
 
         Per job rather than shared, for two reasons. Batched decoding keeps mutable state across
         calls, so two uploads running at once through a single instance would interleave it. And
-        the batch size is a per-book decision — precision for a reference work, throughput for a
+        the batch size is a per-recording decision — precision for a reference work, throughput for a
         forty-hour series — which a process-wide instance cannot express.
 
         Loading the model costs about a second against jobs measured in minutes, and letting it go
@@ -97,32 +97,32 @@ class Services:
                 self._graph = build_query_graph(self.embedder, self.index_for, llm=self.llm)
             return self._graph
 
-    def index_for(self, book_id: str) -> BookIndex:
+    def index_for(self, content_id: str) -> ContentIndex:
         """Cached index lookup, falling back to a rebuild from stored chunks.
 
         A missing index file is recoverable rather than fatal because SQLite holds the chunk
         text — the cost is one round of embedding, not re-transcribing the audio.
 
-        The cache is bounded and least-recently-used. It held every book ever queried before, which
+        The cache is bounded and least-recently-used. It held every recording ever queried before, which
         is fine for a reader with three audiobooks and a leak for a library with two hundred: each
         entry keeps the vectors *and* every chunk's text resident.
         """
-        index = self._indexes.pop(book_id, None)
+        index = self._indexes.pop(content_id, None)
         if index is not None:
-            self._indexes[book_id] = index          # refresh recency
+            self._indexes[content_id] = index          # refresh recency
             return index
 
-        directory = self.settings.faiss_store_dir / book_id
+        directory = self.settings.faiss_store_dir / content_id
         try:
             index = load_index(directory)
         except (FileNotFoundError, ValueError):
-            if not self.metadata.get_book(book_id):
-                raise KeyError(book_id)
+            if not self.metadata.get_content(content_id):
+                raise KeyError(content_id)
             index = rebuild_index(
-                book_id, self.embedder, self.metadata, self.settings.faiss_store_dir
+                content_id, self.embedder, self.metadata, self.settings.faiss_store_dir
             )
 
-        self._indexes[book_id] = index
+        self._indexes[content_id] = index
         while len(self._indexes) > self.settings.index_cache_size:
             self._indexes.pop(next(iter(self._indexes)))
         return index
@@ -137,12 +137,12 @@ class Services:
         if warm is not None:
             warm()
 
-    def invalidate(self, book_id: str) -> None:
+    def invalidate(self, content_id: str) -> None:
         """Must be called after re-ingesting, or queries keep answering from the old index."""
-        self._indexes.pop(book_id, None)
+        self._indexes.pop(content_id, None)
 
-    def upload_dir_for(self, book_id: str) -> Path:
-        return self.settings.upload_dir / book_id
+    def upload_dir_for(self, content_id: str) -> Path:
+        return self.settings.upload_dir / content_id
 
 
 def get_services(request: Request) -> Services:

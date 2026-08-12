@@ -4,7 +4,7 @@ Two measurements, because one file cannot answer either question.
 
 **Sustained throughput.** A single warm file on this M3 measures 15-17x realtime, but a real
 ingestion of the same audio has been observed at ~5.5x. Repeated runs of identical work drifted
-from 82s to 124s as the machine heated. Sustained throughput across a whole book is therefore the
+from 82s to 124s as the machine heated. Sustained throughput across a whole recording is therefore the
 only figure worth tuning against, and the per-file curve is what shows the throttling.
 
 **Decoding quality.** `beam_size=1` is ~1.5x faster and changes ~4% of transcribed words. Faster
@@ -115,9 +115,9 @@ def audio_files(directory: Path) -> list[Path]:
 
 
 def sustained(directory: Path, **options) -> None:
-    """Transcribes a whole book in sequence, reporting the throughput curve file by file.
+    """Transcribes a whole content in sequence, reporting the throughput curve file by file.
 
-    The curve is the point. A mean hides the fact that the last file of a long book can run at a
+    The curve is the point. A mean hides the fact that the last file of a long recording can run at a
     fraction of the first file's rate on a thermally limited machine.
     """
     files = audio_files(directory)
@@ -146,7 +146,7 @@ def sustained(directory: Path, **options) -> None:
         f"\nsustained: {total_audio / 3600:.2f}h of audio in {total_wall / 60:.1f} min "
         f"= {total_audio / total_wall:.1f}x realtime"
     )
-    print(f"projected for a 12-hour book: {12 * 3600 / (total_audio / total_wall) / 60:.0f} min")
+    print(f"projected for a 12-hour content: {12 * 3600 / (total_audio / total_wall) / 60:.0f} min")
 
 
 def configs(path: Path) -> None:
@@ -194,7 +194,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    run_sustained = sub.add_parser("sustained", help="throughput curve over a whole book")
+    run_sustained = sub.add_parser("sustained", help="throughput curve over a whole content")
     run_sustained.add_argument("directory", type=Path)
     run_sustained.add_argument("--beam-size", type=int, default=None)
     run_sustained.add_argument("--batch-size", type=int, default=None)

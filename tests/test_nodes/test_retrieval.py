@@ -56,7 +56,7 @@ def test_what_happened_is_a_summary_only_when_aimed_at_a_span():
 
 def test_top_k_follows_type_and_scope():
     factual = analyse_query(new_query_state("Who was the keeper?", "b"))
-    summary = analyse_query(new_query_state("Summarise the whole book", "b"))
+    summary = analyse_query(new_query_state("Summarise the whole content", "b"))
     assert factual["top_k"] == TOP_K[(FACTUAL, NARROW)]
     assert summary["top_k"] == TOP_K[(SUMMARY, BROAD)]
     assert summary["top_k"] > factual["top_k"]
@@ -83,7 +83,7 @@ def test_spoiler_filter_records_a_warning_when_nothing_is_permitted(embedder):
     chunks = [Chunk("the keeper trimmed the wick", 1, 10.0, 14.0, 6, 0)]
     index = build_index(chunks, embedder.encode([c.text for c in chunks]), embedder.model_name)
 
-    node = make_spoiler_filter(lambda book_id: index)
+    node = make_spoiler_filter(lambda content_id: index)
     update = node(new_query_state("anything", "late-start", until_time_seconds=5.0))
     assert update["permitted_cutoff"] == 0
     assert update["errors"]
@@ -150,7 +150,7 @@ def test_falls_back_to_rules_when_the_model_fails():
     from app.services.llm_service import UnavailableChatModel
 
     update = make_query_analysis(UnavailableChatModel(), enabled=True)(
-        new_query_state("Summarise the whole book", "b")
+        new_query_state("Summarise the whole content", "b")
     )
     assert update["query_type"] == SUMMARY
     assert update["errors"]

@@ -18,7 +18,7 @@ class QueryState(TypedDict):
     """
 
     query: str
-    book_id: str
+    content_id: str
     until_chapter: int
     until_time_seconds: float
 
@@ -55,14 +55,14 @@ class QueryState(TypedDict):
 
 def new_query_state(
     query: str,
-    book_id: str,
+    content_id: str,
     until_chapter: int = 0,
     until_time_seconds: float = 0.0,
     **extra: Any,
 ) -> QueryState:
     state: QueryState = {
         "query": query,
-        "book_id": book_id,
+        "content_id": content_id,
         "until_chapter": until_chapter,
         "until_time_seconds": until_time_seconds,
         "errors": [],

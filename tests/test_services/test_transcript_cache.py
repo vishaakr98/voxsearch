@@ -86,8 +86,8 @@ def test_a_different_decoding_mode_misses(tmp_path, audio):
     """The point of putting the model in the key.
 
     Batched decoding produces coarser segments — a citation can land ~26s before the line it
-    quotes rather than ~4s — so a book ingested `fast=true` is not interchangeable with the same
-    book ingested precisely. Serving one for the other would move every timestamp in the index.
+    quotes rather than ~4s — so a recording ingested `fast=true` is not interchangeable with the same
+    recording ingested precisely. Serving one for the other would move every timestamp in the index.
     """
     transcript_cache.store(tmp_path, "kessel", audio, "faster-whisper-base", transcript())
 
@@ -106,7 +106,7 @@ def test_a_replaced_file_misses(tmp_path, audio):
 
 
 def test_another_book_does_not_share_the_entry(tmp_path, audio):
-    """Two books can both hold a `ch01.mp3`."""
+    """Two content can both hold a `ch01.mp3`."""
     transcript_cache.store(tmp_path, "kessel", audio, "faster-whisper-base", transcript())
     assert transcript_cache.load(tmp_path, "odyssey", audio, "faster-whisper-base") is None
 
@@ -167,13 +167,13 @@ def test_ingest_book_caches_where_it_is_told(tmp_path, embedder):
         files.append(path)
 
     class FakeStore:
-        def upsert_book(self, **kwargs):
+        def upsert_content(self, **kwargs):
             return None
 
     transcripts = tmp_path / "transcripts"
-    ingestion.ingest_book(
+    ingestion.ingest_content(
         audio_paths=files,
-        book_id="kessel",
+        content_id="kessel",
         title="T",
         embedder=embedder,
         transcriber=FakeTranscriber(),

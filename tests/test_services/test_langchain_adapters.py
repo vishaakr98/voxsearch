@@ -15,7 +15,7 @@ import pytest
 
 from app.nodes.retrieval.faiss_search import hit_to_dict
 from app.services.langchain_adapters import (
-    BookRetriever,
+    ContentRetriever,
     VoxEmbeddings,
     doc_to_dict,
     hit_to_document,
@@ -31,7 +31,7 @@ QUERIES = [
 
 @pytest.fixture
 def retriever(kessel_index, embedder):
-    return BookRetriever(index=kessel_index, embeddings=VoxEmbeddings(embedder), top_k=10)
+    return ContentRetriever(index=kessel_index, embeddings=VoxEmbeddings(embedder), top_k=10)
 
 
 # ------------------------------------------------------------------ embeddings are bit-identical

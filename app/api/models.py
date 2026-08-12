@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field
 
 
 class HealthResponse(BaseModel):
@@ -11,19 +11,19 @@ class HealthResponse(BaseModel):
     llm_model: str
     llm_available: bool
     transcription_model: str
-    books: int
+    content: int
 
 
 class UploadResponse(BaseModel):
     job_id: str
-    book_id: str
+    content_id: str
     files: list[str]
     message: str
 
 
 class JobResponse(BaseModel):
     job_id: str
-    book_id: str
+    content_id: str
     title: str
     user_email: str
     status: str
@@ -42,8 +42,8 @@ class ChapterSummary(BaseModel):
     end_time: float
 
 
-class BookSummary(BaseModel):
-    book_id: str
+class ContentSummary(BaseModel):
+    content_id: str
     title: str
     author: str
     chapter_count: int
@@ -52,7 +52,7 @@ class BookSummary(BaseModel):
     created_at: str
 
 
-class BookDetail(BookSummary):
+class ContentDetail(ContentSummary):
     embedding_model: str
     transcription_model: str
     chapters: list[ChapterSummary]
@@ -60,9 +60,15 @@ class BookDetail(BookSummary):
 
 class AskRequest(BaseModel):
     query: str = Field(min_length=1)
-    book_id: str = Field(min_length=1)
+    # Accepts the old name for one release. A path alias on /books alone would be a compatibility
+    # promise the *body* does not honour: `book_id` is a request field, posted by any client
+    # outside this repo, and renaming it silently would 422 every one of them. The in-repo frontend
+    # is updated in the same commit, so it is not the client at risk here.
+    content_id: str = Field(
+        min_length=1, validation_alias=AliasChoices("content_id", "book_id")
+    )
     # 0 means no filter, matching the pipeline. A listener at position 0 therefore sees the whole
-    # book; the sentinel is inherited from the specification and documented rather than changed.
+    # recording; the sentinel is inherited from the specification and documented rather than changed.
     until_chapter: int = Field(default=0, ge=0)
     until_time_seconds: float = Field(default=0.0, ge=0.0)
     session_id: str = ""
@@ -107,7 +113,7 @@ class AudioFile(BaseModel):
 
 
 class IndexStats(BaseModel):
-    book_id: str
+    content_id: str
     vectors: int
     dimension: int
     embedding_model: str

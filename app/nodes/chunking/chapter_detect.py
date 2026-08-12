@@ -13,8 +13,8 @@ FILENAME_NUMBER = re.compile(r"(?:^|[^0-9])(\d{1,3})(?:[^0-9]|$)")
 
 
 @dataclass(frozen=True)
-class BookPart:
-    """One audio file and where it sits in the book."""
+class ContentPart:
+    """One audio file and where it sits in the recording."""
 
     path: Path
     transcript: Transcript
@@ -39,7 +39,7 @@ def detect_chapters(paths: Sequence[str | Path]) -> list[int]:
     Filenames are the only signal available before transcription, and they are frequently
     absent or inconsistent. When they cannot be trusted for *every* file, position order is used
     instead — a partial numbering is more dangerous than none, because it silently reorders the
-    book.
+    recording.
 
     Chapter ids drive the spoiler filter, so a wrong boundary leaks content. This result should
     be presented to the user for confirmation rather than trusted outright.
@@ -56,8 +56,8 @@ def detect_chapters(paths: Sequence[str | Path]) -> list[int]:
     return ranks
 
 
-def assemble_book(parts: Sequence[BookPart]) -> list[Segment]:
-    """Flattens per-file transcripts into one book-absolute segment list.
+def assemble_content(parts: Sequence[ContentPart]) -> list[Segment]:
+    """Flattens per-file transcripts into one content-absolute segment list.
 
     Each file's timestamps start at zero. The index requires globally non-decreasing time and
     asserts it at build time, so every file after the first is shifted by the total duration

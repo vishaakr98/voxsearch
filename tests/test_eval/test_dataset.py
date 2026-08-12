@@ -152,7 +152,7 @@ def test_the_shipped_key_facts_appear_in_the_expected_answer_or_the_notes():
 
 def test_validation_flags_a_no_content_variant_that_can_see_the_answer(kessel_segments):
     dataset = EvalDataset(
-        book_id="b", questions=(variant_question(ProgressVariant(0, 20.0, "no_content")),)
+        content_id="b", questions=(variant_question(ProgressVariant(0, 20.0, "no_content")),)
     )
     assert "reaches the answer" in " ".join(validate_dataset(dataset, kessel_segments))
 
@@ -160,21 +160,21 @@ def test_validation_flags_a_no_content_variant_that_can_see_the_answer(kessel_se
 def test_validation_flags_a_no_content_variant_using_the_no_filter_sentinel(kessel_segments):
     """0/0 means "unfiltered", not "the very beginning" — so it cannot express "not yet heard"."""
     dataset = EvalDataset(
-        book_id="b", questions=(variant_question(ProgressVariant(0, 0.0, "no_content")),)
+        content_id="b", questions=(variant_question(ProgressVariant(0, 0.0, "no_content")),)
     )
     assert "no filter" in " ".join(validate_dataset(dataset, kessel_segments))
 
 
 def test_validation_flags_an_answerable_variant_that_stops_too_early(kessel_segments):
     dataset = EvalDataset(
-        book_id="b", questions=(variant_question(ProgressVariant(0, 5.0, "answerable")),)
+        content_id="b", questions=(variant_question(ProgressVariant(0, 5.0, "answerable")),)
     )
     assert "stops before the answer" in " ".join(validate_dataset(dataset, kessel_segments))
 
 
 def test_validation_flags_an_unknown_expectation(kessel_segments):
     dataset = EvalDataset(
-        book_id="b", questions=(variant_question(ProgressVariant(0, 5.0, "maybe")),)
+        content_id="b", questions=(variant_question(ProgressVariant(0, 5.0, "maybe")),)
     )
     assert "not one of" in " ".join(validate_dataset(dataset, kessel_segments))
 
@@ -186,7 +186,7 @@ def test_a_correctly_labelled_no_content_variant_is_not_a_problem(kessel_segment
     gets ignored, and a genuine labelling typo hides among it.
     """
     dataset = EvalDataset(
-        book_id="b",
+        content_id="b",
         questions=(
             variant_question(
                 ProgressVariant(0, 6.0, "no_content"), ProgressVariant(0, 18.9, "answerable")
@@ -198,7 +198,7 @@ def test_a_correctly_labelled_no_content_variant_is_not_a_problem(kessel_segment
 
 def test_an_empty_key_fact_is_flagged(kessel_segments):
     dataset = EvalDataset(
-        book_id="b",
+        content_id="b",
         questions=(
             EvalQuestion(
                 question="q",

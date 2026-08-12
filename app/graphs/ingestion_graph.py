@@ -16,7 +16,7 @@ routing and loops", and on those terms it was right. Two things it did not weigh
 
 **A partial ingestion is not a lesser success, it is a spoiler bug.** `assemble_book` offsets each
 part by the cumulative duration of the parts *it was given*, so dropping chapter 11 shifts chapter
-12's book-absolute times about an hour earlier. `assert_retrieval_order` still passes — both keys
+12's recording-absolute times about an hour earlier. `assert_retrieval_order` still passes — both keys
 still increase — so nothing raises, and a listener genuinely at 10:00:00 gets a cutoff computed
 against a compressed timeline, which *over-includes* and surfaces content they have not heard.
 There is no duration probe anywhere in this repo to repair the offset; duration comes only from a
@@ -48,7 +48,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
 
 from app.config import get_settings
-from app.nodes.chunking.chapter_detect import BookPart, assemble_book, detect_chapters
+from app.nodes.chunking.chapter_detect import ContentPart, assemble_content, detect_chapters
 from app.nodes.chunking.chunk import Chunker
 from app.nodes.embedding.embed import Embedder
 from app.nodes.transcription.transcribe import WhisperTranscriber
@@ -78,7 +78,7 @@ def decoding_mode(transcriber: WhisperTranscriber) -> str:
 class FileTask(TypedDict):
     """One unit of the fan-out. Carries its own context because a `Send` payload *is* the input."""
 
-    book_id: str
+    content_id: str
     path: str
     chapter_id: int
     transcript_dir: str
@@ -94,7 +94,7 @@ class IngestionState(TypedDict):
     checkpointer the same substrate: a file recorded as transcribed is a file the fan-in can load.
     """
 
-    book_id: str
+    content_id: str
     title: str
     author: str
     user_email: str
@@ -109,7 +109,7 @@ class IngestionState(TypedDict):
     failed_files: Annotated[list[dict[str, Any]], operator.add]
     warnings: Annotated[list[str], operator.add]
 
-    parts: NotRequired[list[BookPart]]
+    parts: NotRequired[list[ContentPart]]
     chunk_count: NotRequired[int]
     chapter_count: NotRequired[int]
     duration_seconds: NotRequired[float]
@@ -140,7 +140,7 @@ def fan_out(state: IngestionState) -> list[Send]:
         Send(
             "transcribe_file",
             FileTask(
-                book_id=state["book_id"],
+                content_id=state["content_id"],
                 path=path,
                 chapter_id=chapter_id,
                 transcript_dir=state["transcript_dir"],
@@ -181,12 +181,12 @@ def make_transcribe_file(
         cache_dir = Path(task["transcript_dir"])
 
         try:
-            transcript = transcript_cache.load(cache_dir, task["book_id"], path, model)
+            transcript = transcript_cache.load(cache_dir, task["content_id"], path, model)
 
             from_cache = transcript is not None
             if not from_cache:
                 transcript = transcriber.transcribe(path)
-                transcript_cache.store(cache_dir, task["book_id"], path, model, transcript)
+                transcript_cache.store(cache_dir, task["content_id"], path, model, transcript)
         except Exception as error:  # noqa: BLE001 - one bad file must not fail eleven good ones
             logger.warning("transcription failed for %s: %s", path.name, error)
             return {"failed_files": [{"path": str(path), "error": f"{type(error).__name__}: {error}"}]}
@@ -251,17 +251,17 @@ def make_collect_transcripts(transcriber: WhisperTranscriber, report: StageCallb
 
         model = decoding_mode(transcriber)
         cache_dir = Path(state["transcript_dir"])
-        parts: list[BookPart] = []
+        parts: list[ContentPart] = []
         for record in sorted(state["transcribed"], key=lambda item: item["chapter_id"]):
             path = Path(record["path"])
-            transcript = transcript_cache.load(cache_dir, state["book_id"], path, model)
+            transcript = transcript_cache.load(cache_dir, state["content_id"], path, model)
             if transcript is None:
                 return {
                     "failed_files": [
                         {"path": str(path), "error": "transcript was not recoverable from the cache"}
                     ]
                 }
-            parts.append(BookPart(path, transcript, record["chapter_id"]))
+            parts.append(ContentPart(path, transcript, record["chapter_id"]))
 
         chapter_ids = {part.chapter_id for part in parts}
         if chapter_ids != set(state["chapters"]):
@@ -309,7 +309,7 @@ def make_build_index(embedder: Embedder, metadata: MetadataStore, report: StageC
         state discipline; the stage *reporting* is what the frontend reads and that is preserved.
         """
         parts = state["parts"]
-        segments = assemble_book(parts)
+        segments = assemble_content(parts)
         if not segments:
             return {
                 "failed_files": [{"path": "", "error": "transcription produced no speech in any file"}]
@@ -325,10 +325,10 @@ def make_build_index(embedder: Embedder, metadata: MetadataStore, report: StageC
 
         report("indexing", f"{len(chunks)} vectors")
         index = build_index(chunks, vectors, embedder.model_name)
-        save_index(index, Path(state["index_dir"]) / state["book_id"])
+        save_index(index, Path(state["index_dir"]) / state["content_id"])
 
-        metadata.upsert_book(
-            book_id=state["book_id"],
+        metadata.upsert_content(
+            content_id=state["content_id"],
             title=state["title"],
             chunks=chunks,
             author=state["author"],
@@ -390,7 +390,7 @@ def build_ingestion_graph(
 def ingestion_config() -> dict:
     """The concurrency cap, which is a measured value and not a default.
 
-    Without it a twelve-file book launches twelve concurrent decodes on the executor's default
+    Without it a twelve-file recording launches twelve concurrent decodes on the executor's default
     `min(32, cpu+4)` pool. Measured on an M3: four files at two CTranslate2 threads each ran 1.44x
     faster than one file using every core, while two files at four threads each was *slower* than
     sequential. Losing this cap is a silent 1.44x regression plus CPU thrash on a machine that is

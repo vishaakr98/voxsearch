@@ -12,7 +12,7 @@ DATASET_DIR = Path(__file__).resolve().parent / "datasets"
 
 @dataclass(frozen=True)
 class AnswerSpan:
-    """Where an answer lives in the audio, in book-absolute seconds."""
+    """Where an answer lives in the audio, in content-absolute seconds."""
 
     chapter_id: int
     start: float
@@ -70,7 +70,7 @@ class EvalQuestion:
 
 @dataclass(frozen=True)
 class EvalDataset:
-    book_id: str
+    content_id: str
     questions: tuple[EvalQuestion, ...]
     fixture: str = ""
 
@@ -111,7 +111,7 @@ def load_dataset(path: str | Path) -> EvalDataset:
         for item in payload["questions"]
     )
     return EvalDataset(
-        book_id=payload["book_id"], questions=questions, fixture=payload.get("fixture", "")
+        content_id=payload["content_id"], questions=questions, fixture=payload.get("fixture", "")
     )
 
 

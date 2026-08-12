@@ -57,22 +57,22 @@ def health() -> dict:
     return _request("GET", "/health")
 
 
-def list_books(user_email: str | None = None) -> list[dict]:
+def list_content(user_email: str | None = None) -> list[dict]:
     params = {"user_email": user_email} if user_email else None
-    return _request("GET", "/books", params=params)
+    return _request("GET", "/content", params=params)
 
 
-def get_book(book_id: str) -> dict:
-    return _request("GET", f"/books/{book_id}")
+def get_content(content_id: str) -> dict:
+    return _request("GET", f"/content/{content_id}")
 
 
-def delete_book(book_id: str) -> None:
-    _request("DELETE", f"/books/{book_id}")
+def delete_content(content_id: str) -> None:
+    _request("DELETE", f"/content/{content_id}")
 
 
 def ask(
     query: str,
-    book_id: str,
+    content_id: str,
     until_chapter: int = 0,
     until_time_seconds: float = 0.0,
     user_email: str = "",
@@ -82,7 +82,7 @@ def ask(
         "/qa/ask",
         json={
             "query": query,
-            "book_id": book_id,
+            "content_id": content_id,
             "until_chapter": until_chapter,
             "until_time_seconds": until_time_seconds,
             "user_email": user_email,
@@ -92,7 +92,7 @@ def ask(
 
 def ask_streaming(
     query: str,
-    book_id: str,
+    content_id: str,
     until_chapter: int = 0,
     until_time_seconds: float = 0.0,
     user_email: str = "",
@@ -104,7 +104,7 @@ def ask_streaming(
     """
     payload = {
         "query": query,
-        "book_id": book_id,
+        "content_id": content_id,
         "until_chapter": until_chapter,
         "until_time_seconds": until_time_seconds,
         "user_email": user_email,
@@ -144,8 +144,8 @@ def upload(files: list, title: str, author: str, user_email: str, fast: bool = F
     )
 
 
-def reprocess(book_id: str) -> dict:
-    return _request("POST", f"/process-audio/{book_id}")
+def reprocess(content_id: str) -> dict:
+    return _request("POST", f"/process-audio/{content_id}")
 
 
 def get_job(job_id: str) -> dict:
@@ -160,12 +160,12 @@ def index_stats() -> list[dict]:
     return _request("GET", "/vector-db/stats")
 
 
-def list_audio(book_id: str) -> list[dict]:
-    return _request("GET", f"/books/{book_id}/audio")
+def list_audio(content_id: str) -> list[dict]:
+    return _request("GET", f"/content/{content_id}/audio")
 
 
 @st.cache_data(show_spinner=False, max_entries=8)
-def audio_bytes(base: str, book_id: str, filename: str) -> bytes | None:
+def audio_bytes(base: str, content_id: str, filename: str) -> bytes | None:
     """Fetches audio through Python rather than pointing the player at a URL.
 
     The browser and this process may not agree on the API's address — under Docker the frontend
@@ -173,7 +173,7 @@ def audio_bytes(base: str, book_id: str, filename: str) -> bytes | None:
     under either topology. `base` is an argument so the cache key changes if the API moves.
     """
     try:
-        response = requests.get(f"{base}/books/{book_id}/audio/{filename}", timeout=TIMEOUT)
+        response = requests.get(f"{base}/content/{content_id}/audio/{filename}", timeout=TIMEOUT)
     except requests.exceptions.RequestException:
         return None
     return response.content if response.ok else None

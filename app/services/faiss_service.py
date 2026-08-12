@@ -22,12 +22,12 @@ class SearchHit:
     position: int
 
 
-class BookIndex:
+class ContentIndex:
     """Exact inner-product index over normalised vectors, ordered so that spoiler
     filtering is a contiguous prefix.
 
     Chunks are stored in (chapter_id, start_time) order and both keys are required to be
-    non-decreasing across the whole book. Everything a listener is permitted to see is
+    non-decreasing across the whole recording. Everything a listener is permitted to see is
     therefore positions [0, cutoff), which FAISS can restrict with an IDSelectorRange at
     no measurable cost. Violating the ordering does not raise at search time, it silently
     returns forbidden chunks, so it is asserted at build time instead.
@@ -108,7 +108,7 @@ class BookIndex:
         }
 
 
-def build_index(chunks: list[Chunk], embeddings: np.ndarray, model_name: str) -> BookIndex:
+def build_index(chunks: list[Chunk], embeddings: np.ndarray, model_name: str) -> ContentIndex:
     if len(chunks) != len(embeddings):
         raise ValueError(f"{len(chunks)} chunks but {len(embeddings)} embeddings")
     assert_retrieval_order(chunks)
@@ -117,7 +117,7 @@ def build_index(chunks: list[Chunk], embeddings: np.ndarray, model_name: str) ->
     index = faiss.IndexFlatIP(vectors.shape[1] if len(vectors) else 384)
     if len(vectors):
         index.add(vectors)
-    return BookIndex(index=index, chunks=list(chunks), model_name=model_name)
+    return ContentIndex(index=index, chunks=list(chunks), model_name=model_name)
 
 
 class SpoilerLeak(RuntimeError):
@@ -132,7 +132,7 @@ class SpoilerLeak(RuntimeError):
 
 
 def assert_within_permitted_region(
-    index: BookIndex,
+    index: ContentIndex,
     chunks: Sequence[dict[str, Any]],
     until_chapter: int = 0,
     until_time_seconds: float = 0.0,
@@ -167,7 +167,7 @@ def assert_retrieval_order(chunks: list[Chunk]) -> None:
     """Both spoiler dimensions must be non-decreasing for the prefix filter to be correct.
 
     start_time is checked globally, not per chapter: multi-file uploads whose timestamps
-    restart at zero for each file must be offset into book-absolute time during ingestion.
+    restart at zero for each file must be offset into recording-absolute time during ingestion.
 
     A new chapter must start strictly later than the previous chunk. Equal times are only
     legal within a chapter, where one long segment split across several chunks genuinely
@@ -186,22 +186,22 @@ def assert_retrieval_order(chunks: list[Chunk]) -> None:
             raise ValueError(
                 f"start_time does not advance at chunk {current.chunk_index} "
                 f"({previous.start_time} -> {current.start_time}); timestamps must be "
-                f"book-absolute, not per-file"
+                f"content-absolute, not per-file"
             )
 
 
-def save_index(book_index: BookIndex, directory: Path) -> None:
+def save_index(content_index: ContentIndex, directory: Path) -> None:
     directory.mkdir(parents=True, exist_ok=True)
-    faiss.write_index(book_index.index, str(directory / INDEX_FILENAME))
+    faiss.write_index(content_index.index, str(directory / INDEX_FILENAME))
     payload = {
-        "embedding_model": book_index.model_name,
-        "dimension": book_index.dimension,
-        "chunks": [asdict(c) for c in book_index.chunks],
+        "embedding_model": content_index.model_name,
+        "dimension": content_index.dimension,
+        "chunks": [asdict(c) for c in content_index.chunks],
     }
     (directory / METADATA_FILENAME).write_text(json.dumps(payload, indent=2))
 
 
-def load_index(directory: Path) -> BookIndex:
+def load_index(directory: Path) -> ContentIndex:
     payload = json.loads((directory / METADATA_FILENAME).read_text())
     index = faiss.read_index(str(directory / INDEX_FILENAME))
     chunks = [Chunk(**item) for item in payload["chunks"]]
@@ -211,7 +211,7 @@ def load_index(directory: Path) -> BookIndex:
     if index.ntotal != len(chunks):
         raise ValueError(f"index holds {index.ntotal} vectors but metadata has {len(chunks)} chunks")
 
-    return BookIndex(index=index, chunks=chunks, model_name=payload["embedding_model"])
+    return ContentIndex(index=index, chunks=chunks, model_name=payload["embedding_model"])
 
 
 def _as_query(vector: np.ndarray, dimension: int) -> np.ndarray:

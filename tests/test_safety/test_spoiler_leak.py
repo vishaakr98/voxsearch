@@ -140,7 +140,7 @@ def cutoff_grid(chunks) -> list[tuple[int, float, str]]:
         last_end = chapter_chunks[-1].end_time
         # 0.0 is the "no filter" sentinel rather than a time, so a cutoff at chapter 1's start
         # cannot be expressed at all; the zero-cutoff case is covered against a late-starting
-        # book instead.
+        # recording instead.
         if first > 0:
             grid.append((0, first - EPSILON, f"just-before-ch{chapter}-start"))
             grid.append((0, first, f"exactly-ch{chapter}-start"))
@@ -149,7 +149,7 @@ def cutoff_grid(chunks) -> list[tuple[int, float, str]]:
 
     # A cutoff so early that only the very first chunk qualifies. Note this is *not* an empty
     # region: the fixture's first chunk starts at 0.0, and 0.0 is the no-filter sentinel, so no
-    # positive cutoff can exclude it. An empty region is unreachable with this book and is
+    # positive cutoff can exclude it. An empty region is unreachable with this recording and is
     # covered separately against a late-starting one.
     grid.append((0, EPSILON, "only-the-first-chunk"))
     return grid
@@ -222,10 +222,10 @@ def test_the_full_question_grid_leaks_nothing(question, embedder, index_provider
 def test_an_empty_permitted_region_answers_honestly_and_calls_no_model(embedder):
     """A listener too early to have heard anything gets the honest message, and it costs nothing.
 
-    Built on a book whose first chunk starts at 10s rather than on the Kessel fixture, and that
+    Built on a recording whose first chunk starts at 10s rather than on the Kessel fixture, and that
     detail is worth stating: Kessel's first chunk starts at 0.0 and 0.0 is the no-filter sentinel,
     so *no* positive cutoff can empty its permitted region. The zero-cutoff branch is unreachable
-    with the main fixture, which is precisely why it needs its own book rather than another row
+    with the main fixture, which is precisely why it needs its own recording rather than another row
     in the grid.
 
     The model-call count is the assertion that matters, and it is **not** zero — which is worth
@@ -251,7 +251,7 @@ def test_an_empty_permitted_region_answers_honestly_and_calls_no_model(embedder)
     index = build_index(chunks, embedder.encode([c.text for c in chunks]), embedder.model_name)
 
     fake = CitingFake()
-    graph = build_query_graph(embedder, lambda book_id: index, llm=fake)
+    graph = build_query_graph(embedder, lambda content_id: index, llm=fake)
     final = graph.invoke(
         new_query_state("What happened to the ship?", "late-start", until_time_seconds=5.0)
     )

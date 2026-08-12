@@ -4,8 +4,8 @@ import subprocess
 import pytest
 
 from app.nodes.chunking.chapter_detect import (
-    BookPart,
-    assemble_book,
+    ContentPart,
+    assemble_content,
     chapter_from_filename,
     detect_chapters,
     part_duration,
@@ -53,7 +53,7 @@ def test_to_segments_produces_chunker_input():
 
 
 def test_to_segments_applies_a_time_offset():
-    """Multi-file books restart timestamps at zero; the index requires book-absolute time."""
+    """Multi-file content restart timestamps at zero; the index requires content-absolute time."""
     segments = transcript(segment("later chapter", 0.0, 5.0)).to_segments(2, time_offset=100.0)
     assert (segments[0].start, segments[0].end) == (100.0, 105.0)
 
@@ -70,7 +70,7 @@ def test_batching_is_off_by_default():
 
 def test_batch_size_is_reflected_in_the_recorded_model_name():
     """The transcript records which mode produced it, because segment granularity differs and a
-    book ingested either way is not interchangeable."""
+    recording ingested either way is not interchangeable."""
     assert WhisperTranscriber(model_size="base", batch_size=0).transcript_model == (
         "faster-whisper-base"
     )
@@ -209,7 +209,7 @@ def test_detect_chapters_falls_back_to_position_when_names_are_unnumbered():
 
 
 def test_detect_chapters_falls_back_when_numbering_is_partial():
-    """A partial numbering is worse than none — it would silently reorder the book."""
+    """A partial numbering is worse than none — it would silently reorder the content."""
     assert detect_chapters(["01-a.mp3", "b.mp3"]) == [1, 2]
 
 
@@ -224,8 +224,8 @@ def test_detect_chapters_on_no_files():
 def test_assemble_book_makes_timestamps_book_absolute():
     first = transcript(segment("chapter one", 0.0, 40.0), duration=40.0)
     second = transcript(segment("chapter two", 0.0, 30.0), duration=30.0)
-    segments = assemble_book(
-        [BookPart("b.mp3", second, 2), BookPart("a.mp3", first, 1)]
+    segments = assemble_content(
+        [ContentPart("b.mp3", second, 2), ContentPart("a.mp3", first, 1)]
     )
 
     assert [s.chapter_id for s in segments] == [1, 2]
@@ -237,10 +237,10 @@ def test_assembled_book_satisfies_the_index_invariant():
     """The real requirement: faiss_service rejects non-advancing timestamps, and per-file
     numbering starting at zero is exactly what it guards against."""
     parts = [
-        BookPart(f"{i:02d}.mp3", transcript(segment(f"chapter {i}", 0.0, 20.0), duration=20.0), i)
+        ContentPart(f"{i:02d}.mp3", transcript(segment(f"chapter {i}", 0.0, 20.0), duration=20.0), i)
         for i in (1, 2, 3)
     ]
-    segments = assemble_book(parts)
+    segments = assemble_content(parts)
     from app.nodes.chunking.chunk import Chunk
 
     chunks = [

@@ -395,7 +395,7 @@ def test_ask_response_is_unchanged(client):
     """
     for question, expected in GOLDEN_ASK.items():
         actual = normalise(
-            client.post("/qa/ask", json={"query": question, "book_id": "kessel-point"}).json()
+            client.post("/qa/ask", json={"query": question, "content_id": "kessel-point"}).json()
         )
         assert actual == expected, f"the response for {question!r} changed"
 
@@ -413,7 +413,7 @@ def test_the_full_run_error_list_is_unchanged(query_graph):
 def test_the_sse_event_vocabulary_is_unchanged(client):
     """A new event kind is a frontend change, not an implementation detail."""
     events = sse_events(
-        client.post("/qa/ask/stream", json={"query": "Who was the keeper?", "book_id": "kessel-point"})
+        client.post("/qa/ask/stream", json={"query": "Who was the keeper?", "content_id": "kessel-point"})
     )
     assert sorted({kind for kind, _ in events}) == GOLDEN_SSE_VOCABULARY
 
@@ -426,7 +426,7 @@ def test_the_sse_event_order_is_unchanged(client):
     any of those is visible to a user.
     """
     events = sse_events(
-        client.post("/qa/ask/stream", json={"query": "Who was the keeper?", "book_id": "kessel-point"})
+        client.post("/qa/ask/stream", json={"query": "Who was the keeper?", "content_id": "kessel-point"})
     )
     kinds = [kind for kind, _ in events]
     transitions = [k for i, k in enumerate(kinds) if i == 0 or kinds[i - 1] != k]
@@ -441,7 +441,7 @@ def test_the_streamed_stages_are_unchanged(client):
     bill on every question.
     """
     events = sse_events(
-        client.post("/qa/ask/stream", json={"query": "Who was the keeper?", "book_id": "kessel-point"})
+        client.post("/qa/ask/stream", json={"query": "Who was the keeper?", "content_id": "kessel-point"})
     )
     stages = [json.loads(data) for kind, data in events if kind == "stage"]
     assert stages == GOLDEN_SSE_STAGES
@@ -463,7 +463,7 @@ def test_no_token_carries_text_from_a_non_generate_model_call(client):
     answer area — and it would look like the model had started talking about itself.
     """
     events = sse_events(
-        client.post("/qa/ask/stream", json={"query": "Who was the keeper?", "book_id": "kessel-point"})
+        client.post("/qa/ask/stream", json={"query": "Who was the keeper?", "content_id": "kessel-point"})
     )
     streamed = "".join(json.loads(data) for kind, data in events if kind == "token")
     done = json.loads(next(data for kind, data in events if kind == "done"))
@@ -479,7 +479,7 @@ def test_no_empty_token_events_are_emitted(client):
     """A completion's trailing chunk carries no content. Forwarding it is a wasted event and, for a
     consumer that treats any token event as "the model is still talking", a misleading one."""
     events = sse_events(
-        client.post("/qa/ask/stream", json={"query": "Who was the keeper?", "book_id": "kessel-point"})
+        client.post("/qa/ask/stream", json={"query": "Who was the keeper?", "content_id": "kessel-point"})
     )
     assert all(json.loads(data) for kind, data in events if kind == "token")
 
@@ -492,7 +492,7 @@ def test_exactly_one_start_per_generation(client):
     `langgraph_step` boundary.
     """
     events = sse_events(
-        client.post("/qa/ask/stream", json={"query": "Who was the keeper?", "book_id": "kessel-point"})
+        client.post("/qa/ask/stream", json={"query": "Who was the keeper?", "content_id": "kessel-point"})
     )
     assert [kind for kind, _ in events].count("start") == 1
 
@@ -519,7 +519,7 @@ def test_a_regenerated_answer_starts_over_rather_than_appending(services):
         events = sse_events(
             fresh.post(
                 "/qa/ask/stream",
-                json={"query": "Who was the keeper?", "book_id": "kessel-point", "until_chapter": 1},
+                json={"query": "Who was the keeper?", "content_id": "kessel-point", "until_chapter": 1},
             )
         )
 
@@ -537,7 +537,7 @@ def test_a_regenerated_answer_starts_over_rather_than_appending(services):
 def test_the_error_path_emits_error_and_then_terminates(client):
     """A stream that stops without saying why leaves the reader watching a spinner for ever."""
     events = sse_events(
-        client.post("/qa/ask/stream", json={"query": "anything", "book_id": "kessel-point"})
+        client.post("/qa/ask/stream", json={"query": "anything", "content_id": "kessel-point"})
     )
     assert events, "the stream must always produce something"
     assert events[-1][0] in {"done", "error"}

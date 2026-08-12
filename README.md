@@ -179,7 +179,7 @@ app/
   services/
     faiss_service.py              index build, persistence, range-filtered search
     llm_service.py                ChatOpenAI wiring, strict-schema transform, the fail-open seam
-    metadata_service.py           SQLite books and chunks
+    metadata_service.py           SQLite content and chunks, plus the book->content migration
     job_service.py                background job status
     ingestion.py                  audio -> indexed book
   api/
@@ -365,15 +365,23 @@ Interactive docs at `http://localhost:8001/docs`.
 |---|---|---|
 | GET | `/health` | Component status, including whether the language model is reachable |
 | POST | `/upload-audio` | Upload audio files; returns `202` with a `job_id` |
-| POST | `/process-audio/{book_id}` | Re-chunk and re-index audio already uploaded (transcripts come from the cache) |
+| POST | `/process-audio/{content_id}` | Re-chunk and re-index audio already uploaded (transcripts come from the cache) |
 | GET | `/jobs/{job_id}` | Ingestion status, stage, and progress |
 | GET | `/jobs/user/{email}` | A user's jobs |
-| GET | `/books` | Library, optionally filtered by `user_email` |
-| GET | `/books/{book_id}` | Book detail with chapter list |
-| DELETE | `/books/{book_id}` | Remove a book, its chunks, and its index |
+| GET | `/content` | Library, optionally filtered by `user_email` |
+| GET | `/content/{content_id}` | Recording detail with chapter list |
+| DELETE | `/content/{content_id}` | Remove a recording, its chunks, and its index |
 | POST | `/qa/ask` | Ask a question |
 | GET | `/vector-db/stats` | Index statistics for every book |
-| GET | `/vector-db/stats/{book_id}` | Index statistics for one book |
+| GET | `/vector-db/stats/{content_id}` | Index statistics for one recording |
+
+**`book` was renamed to `content` throughout.** The domain was never audiobooks — the library
+already held podcast episodes beside novels — and the vocabulary had started to mislead. For one
+release the old spellings still work: `/books...` paths are accepted (though absent from the
+OpenAPI document, so nothing new gets written against them), and `/qa/ask` accepts `book_id` in the
+request body as well as `content_id`. Both are a deliberate pair: a path alias on its own would
+imply a compatibility promise the body shape does not honour. Existing databases migrate themselves
+on first start.
 
 ### Uploading a book in several files
 
@@ -400,7 +408,7 @@ curl -X POST http://localhost:8001/upload-audio \
 curl http://localhost:8001/jobs/<job_id>
 
 curl -X POST http://localhost:8001/qa/ask -H 'Content-Type: application/json' \
-  -d '{"query": "How many years did the keeper serve?", "book_id": "<book_id>", "until_chapter": 2}'
+  -d '{"query": "How many years did the keeper serve?", "content_id": "<content_id>", "until_chapter": 2}'
 ```
 
 Answers carry the passages they were drawn from and playback references for the passages the answer

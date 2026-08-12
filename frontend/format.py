@@ -42,27 +42,27 @@ def stage_label(stage: str) -> str:
 
 
 def playback_offset(citation_start: float, chapter_start: float) -> int:
-    """Converts a book-absolute citation into an offset within its chapter's audio file.
+    """Converts a content-absolute citation into an offset within its chapter's audio file.
 
-    Citations are book-absolute because the index requires globally increasing time, but each
+    Citations are recording-absolute because the index requires globally increasing time, but each
     uploaded file restarts at zero. Seeking with the raw citation would land further into the
-    chapter the later it appears in the book — by an hour, deep into a long recording.
+    chapter the later it appears in the recording — by an hour, deep into a long recording.
     """
     return max(int(citation_start - chapter_start), 0)
 
 
 def precision_note(transcription_model: str) -> str:
-    """Explains what a book's transcription mode means for the citations it produces.
+    """Explains what a content's transcription mode means for the citations it produces.
 
     The model name records the mode — `faster-whisper-base-batched8` — but "batched8" says nothing
-    to a reader wondering why playback starts before the line they clicked. Only books ingested
+    to a reader wondering why playback starts before the line they clicked. Only recordings ingested
     that way get a note; the precise default needs no explanation.
     """
     if "batched" not in transcription_model:
         return ""
     return (
         "Processed in fast mode: playback may start up to ~26 seconds before a cited line, "
-        "against ~4 seconds for a normally processed book."
+        "against ~4 seconds for a normally processed content."
     )
 
 

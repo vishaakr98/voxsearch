@@ -1,5 +1,5 @@
 {
-  "book_id": "kessel-point",
+  "content_id": "kessel-point",
   "fixture": "data/fixtures/kessel_point.json",
   "note": "Answer spans are book-absolute seconds, so they survive re-chunking. Small by design \u2014 this dataset exists to exercise the harness, not to produce trustworthy absolute scores. Compare against random_hit_at_k before believing any number. progress_variants place each question just before and just after its earliest answer span, so the spoiler filter is measured rather than assumed; must_include is key-fact recall and is gameable by verbosity, so read it beside citation_coverage and refusal_rate.",
   "questions": [

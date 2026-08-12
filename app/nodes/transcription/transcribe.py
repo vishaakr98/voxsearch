@@ -37,8 +37,8 @@ class Transcript:
     def to_segments(self, chapter_id: int = 1, time_offset: float = 0.0) -> list[Segment]:
         """Converts to the Segment type the chunker consumes.
 
-        `time_offset` exists for multi-file books: each file's timestamps restart at zero, but
-        the index requires book-absolute time (see faiss_service.assert_retrieval_order), so
+        `time_offset` exists for multi-file recordings: each file's timestamps restart at zero, but
+        the index requires recording-absolute time (see faiss_service.assert_retrieval_order), so
         every file after the first must be shifted by the cumulative duration before it.
         """
         return [
@@ -99,8 +99,8 @@ class WhisperTranscriber:
     def transcript_model(self) -> str:
         """Names the decoding mode alongside the weights.
 
-        Batched decoding produces coarser segments, so a book ingested one way is not
-        interchangeable with the same book ingested the other.
+        Batched decoding produces coarser segments, so a recording ingested one way is not
+        interchangeable with the same recording ingested the other.
         """
         return f"faster-whisper-{self.model_size}" + (
             f"-batched{self.batch_size}" if self.batch_size else ""

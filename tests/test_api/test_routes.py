@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.api import deps as deps_module
-from app.api.deps import Services, make_book_id
+from app.api.deps import Services, make_content_id
 from app.config import Settings
 from app.main import create_app
 from app.services.job_service import JobStore
@@ -17,7 +17,7 @@ from tests.conftest import RecordingFakeChat, label_every_excerpt
 
 @pytest.fixture
 def services(tmp_path, embedder, kessel_chunks):
-    """A container wired to temporary storage, a scripted LLM, and one pre-ingested book.
+    """A container wired to temporary storage, a scripted LLM, and one pre-ingested content.
 
     Skips transcription: it is covered by test_transcription, and a real Whisper run would make
     every API test take seconds.
@@ -37,8 +37,8 @@ def services(tmp_path, embedder, kessel_chunks):
         embedder=embedder,
         llm=RecordingFakeChat(handlers={"RelevanceVerdicts": label_every_excerpt("answers")}),
     )
-    container.metadata.upsert_book(
-        book_id="kessel-point",
+    container.metadata.upsert_content(
+        content_id="kessel-point",
         title="The Lighthouse at Kessel Point",
         chunks=kessel_chunks,
         author="Fixture",
@@ -73,16 +73,16 @@ def fail_open_client(services):
         yield test_client
 
 
-def test_book_id_is_readable_and_unique():
-    first = make_book_id("The Lighthouse at Kessel Point")
-    second = make_book_id("The Lighthouse at Kessel Point")
+def test_content_id_is_readable_and_unique():
+    first = make_content_id("The Lighthouse at Kessel Point")
+    second = make_content_id("The Lighthouse at Kessel Point")
     assert first.startswith("the-lighthouse-at-kessel-point-")
     assert first != second, "two uploads of one title must not collide"
 
 
-def test_book_id_survives_a_hostile_title():
-    assert make_book_id("../../etc/passwd").startswith("etc-passwd-")
-    assert "/" not in make_book_id("a/b/c")
+def test_content_id_survives_a_hostile_title():
+    assert make_content_id("../../etc/passwd").startswith("etc-passwd-")
+    assert "/" not in make_content_id("a/b/c")
 
 
 def test_health_reports_component_state(client):
@@ -90,36 +90,36 @@ def test_health_reports_component_state(client):
     assert body["status"] == "ok"
     assert body["embedding_model"] == "all-MiniLM-L6-v2"
     assert body["llm_available"] is True
-    assert body["books"] == 1
+    assert body["content"] == 1
 
 
 def test_list_books(client):
-    books = client.get("/books").json()
-    assert len(books) == 1
-    assert books[0]["book_id"] == "kessel-point"
-    assert books[0]["chapter_count"] == 3
-    assert books[0]["chunk_count"] > 0
+    content = client.get("/content").json()
+    assert len(content) == 1
+    assert content[0]["content_id"] == "kessel-point"
+    assert content[0]["chapter_count"] == 3
+    assert content[0]["chunk_count"] > 0
 
 
 def test_list_books_filters_by_user(client):
-    assert len(client.get("/books", params={"user_email": "reader@example.com"}).json()) == 1
-    assert client.get("/books", params={"user_email": "nobody@example.com"}).json() == []
+    assert len(client.get("/content", params={"user_email": "reader@example.com"}).json()) == 1
+    assert client.get("/content", params={"user_email": "nobody@example.com"}).json() == []
 
 
 def test_book_detail_includes_chapters(client):
-    body = client.get("/books/kessel-point").json()
+    body = client.get("/content/kessel-point").json()
     assert [c["chapter_id"] for c in body["chapters"]] == [1, 2, 3]
     assert all(c["end_time"] > c["start_time"] for c in body["chapters"])
     assert body["transcription_model"] == "fixture"
 
 
 def test_unknown_book_is_404(client):
-    assert client.get("/books/nope").status_code == 404
+    assert client.get("/content/nope").status_code == 404
 
 
 def test_ask_returns_an_answer_with_citations(client):
     response = client.post(
-        "/qa/ask", json={"query": "Who was the keeper?", "book_id": "kessel-point"}
+        "/qa/ask", json={"query": "Who was the keeper?", "content_id": "kessel-point"}
     )
     assert response.status_code == 200
     body = response.json()
@@ -137,7 +137,7 @@ def test_ask_applies_the_spoiler_filter(client):
         "/qa/ask",
         json={
             "query": "What happened to the Marianne?",
-            "book_id": "kessel-point",
+            "content_id": "kessel-point",
             "until_chapter": 1,
         },
     ).json()
@@ -166,7 +166,7 @@ def sse_events(response) -> list[tuple[str, str]]:
 def test_ask_stream_delivers_tokens_before_the_final_payload(client):
     """The whole answer takes tens of seconds; the first token should not."""
     response = client.post(
-        "/qa/ask/stream", json={"query": "Who was the keeper?", "book_id": "kessel-point"}
+        "/qa/ask/stream", json={"query": "Who was the keeper?", "content_id": "kessel-point"}
     )
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/event-stream")
@@ -182,7 +182,7 @@ def test_ask_stream_delivers_tokens_before_the_final_payload(client):
 
 def test_ask_stream_final_payload_matches_the_blocking_endpoint(client):
     """A caller that cannot stream loses the wait, not the answer."""
-    body = {"query": "Who was the keeper?", "book_id": "kessel-point"}
+    body = {"query": "Who was the keeper?", "content_id": "kessel-point"}
     blocking = client.post("/qa/ask", json=body).json()
     streamed = json.loads(
         next(data for kind, data in sse_events(client.post("/qa/ask/stream", json=body)) if kind == "done")
@@ -217,7 +217,7 @@ def test_ask_stream_accumulates_warnings_like_the_blocking_endpoint(fail_open_cl
     This is a real user-visible divergence: the same question answered through two endpoints
     reports a different number of things that went wrong.
     """
-    body = {"query": "Who was the keeper?", "book_id": "kessel-point"}
+    body = {"query": "Who was the keeper?", "content_id": "kessel-point"}
     blocking = fail_open_client.post("/qa/ask", json=body).json()
     streamed = json.loads(
         next(
@@ -271,7 +271,7 @@ def test_ask_stream_reports_the_stages_it_passes_through(client):
     stages = [
         json.loads(data)
         for kind, data in sse_events(
-            client.post("/qa/ask/stream", json={"query": "Who?", "book_id": "kessel-point"})
+            client.post("/qa/ask/stream", json={"query": "Who?", "content_id": "kessel-point"})
         )
         if kind == "stage"
     ]
@@ -280,23 +280,23 @@ def test_ask_stream_reports_the_stages_it_passes_through(client):
 
 
 def test_ask_stream_on_an_unknown_book_is_404(client):
-    response = client.post("/qa/ask/stream", json={"query": "x", "book_id": "nope"})
+    response = client.post("/qa/ask/stream", json={"query": "x", "content_id": "nope"})
     assert response.status_code == 404
 
 
 def test_ask_on_an_unknown_book_is_404(client):
-    response = client.post("/qa/ask", json={"query": "anything", "book_id": "nope"})
+    response = client.post("/qa/ask", json={"query": "anything", "content_id": "nope"})
     assert response.status_code == 404
 
 
 def test_ask_rejects_an_empty_query(client):
-    assert client.post("/qa/ask", json={"query": "", "book_id": "kessel-point"}).status_code == 422
+    assert client.post("/qa/ask", json={"query": "", "content_id": "kessel-point"}).status_code == 422
 
 
 def test_ask_rejects_negative_progress(client):
     response = client.post(
         "/qa/ask",
-        json={"query": "x", "book_id": "kessel-point", "until_chapter": -1},
+        json={"query": "x", "content_id": "kessel-point", "until_chapter": -1},
     )
     assert response.status_code == 422
 
@@ -318,8 +318,8 @@ def test_index_stats_for_unknown_book_is_404(client):
 def test_index_stats_does_not_load_or_rebuild_indexes(client, services):
     """The endpoint reports on indexes without touching them.
 
-    It used to call `index_for` per book, which pulled the whole library into a cache nothing
-    evicted — and, for any book whose index file was missing, re-embedded it synchronously inside
+    It used to call `index_for` per recording, which pulled the whole library into a cache nothing
+    evicted — and, for any recording whose index file was missing, re-embedded it synchronously inside
     the request. Opening the admin page could therefore re-embed the entire library.
     """
     directory = services.settings.faiss_store_dir / "kessel-point"
@@ -333,21 +333,21 @@ def test_index_stats_does_not_load_or_rebuild_indexes(client, services):
 
 
 def stub_ingestion(monkeypatch, captured: dict):
-    """Captures what run_ingestion hands to ingest_book, without running Whisper."""
+    """Captures what run_ingestion hands to ingest_content, without running Whisper."""
     import app.api.routes as routes
     from app.services.ingestion import IngestionResult
 
     def fake(**kwargs):
         captured.update(kwargs)
         return IngestionResult(
-            book_id=kwargs["book_id"],
+            content_id=kwargs["content_id"],
             chunk_count=1,
             chapter_count=1,
             duration_seconds=1.0,
             transcription_model="fixture",
         )
 
-    monkeypatch.setattr(routes, "ingest_book", fake)
+    monkeypatch.setattr(routes, "ingest_content", fake)
     return routes
 
 
@@ -358,13 +358,13 @@ def test_the_fast_flag_reaches_the_worker(client, monkeypatch, fast, expected):
 
     seen: dict = {}
 
-    def capture(services, job_id, book_id, title, author, user_email, audio, batch_size=0):
+    def capture(services, job_id, content_id, title, author, user_email, audio, batch_size=0):
         seen["batch_size"] = batch_size
         services.jobs.complete(job_id, "stubbed")
 
     monkeypatch.setattr(routes, "run_ingestion", capture)
 
-    data = {"title": "Fast Book"}
+    data = {"title": "Fast Content"}
     if fast is not None:
         data["fast"] = fast
     response = client.post(
@@ -379,10 +379,10 @@ def test_the_fast_flag_reaches_the_worker(client, monkeypatch, fast, expected):
 
 def test_whisper_does_not_outlive_the_job_that_needed_it(services, monkeypatch):
     """The model is ~320 MB and reloads in about a second. Holding it on the container meant a
-    deployment that ingested one book carried it for every query afterwards."""
+    deployment that ingested one recording carried it for every query afterwards."""
     captured: dict = {}
     routes = stub_ingestion(monkeypatch, captured)
-    job = services.jobs.create(book_id="b", title="t", user_email="")
+    job = services.jobs.create(content_id="b", title="t", user_email="")
 
     routes.run_ingestion(services, job.job_id, "b", "t", "", "", [])
 
@@ -391,11 +391,11 @@ def test_whisper_does_not_outlive_the_job_that_needed_it(services, monkeypatch):
 
 
 def test_fast_upload_selects_batched_decoding_for_that_book(services, monkeypatch):
-    """Batching is a per-book judgement — precision for a reference work, throughput for a long
+    """Batching is a per-content judgement — precision for a reference work, throughput for a long
     series — so it travels with the job rather than being a process-wide setting."""
     captured: dict = {}
     routes = stub_ingestion(monkeypatch, captured)
-    job = services.jobs.create(book_id="b", title="t", user_email="")
+    job = services.jobs.create(content_id="b", title="t", user_email="")
 
     routes.run_ingestion(
         services, job.job_id, "b", "t", "", "", [], services.settings.whisper_fast_batch_size
@@ -408,7 +408,7 @@ def test_fast_upload_selects_batched_decoding_for_that_book(services, monkeypatc
 def test_a_normal_upload_keeps_precise_segments(services, monkeypatch):
     captured: dict = {}
     routes = stub_ingestion(monkeypatch, captured)
-    job = services.jobs.create(book_id="b", title="t", user_email="")
+    job = services.jobs.create(content_id="b", title="t", user_email="")
 
     routes.run_ingestion(services, job.job_id, "b", "t", "", "", [], 0)
 
@@ -421,13 +421,13 @@ def test_two_jobs_do_not_share_a_transcriber(services, monkeypatch):
     through one instance would interleave it."""
     first: dict = {}
     routes = stub_ingestion(monkeypatch, first)
-    job_a = services.jobs.create(book_id="a", title="a", user_email="")
+    job_a = services.jobs.create(content_id="a", title="a", user_email="")
     routes.run_ingestion(services, job_a.job_id, "a", "a", "", "", [], 0)
     one = first["transcriber"]
 
     second: dict = {}
     stub_ingestion(monkeypatch, second)
-    job_b = services.jobs.create(book_id="b", title="b", user_email="")
+    job_b = services.jobs.create(content_id="b", title="b", user_email="")
     routes.run_ingestion(services, job_b.job_id, "b", "b", "", "", [], 0)
 
     assert second["transcriber"] is not one
@@ -439,8 +439,8 @@ def test_ingestion_failure_still_reaches_a_terminal_state(services, monkeypatch)
     def explode(**kwargs):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(routes, "ingest_book", explode)
-    job = services.jobs.create(book_id="b", title="t", user_email="")
+    monkeypatch.setattr(routes, "ingest_content", explode)
+    job = services.jobs.create(content_id="b", title="t", user_email="")
 
     routes.run_ingestion(services, job.job_id, "b", "t", "", "", [])
 
@@ -451,21 +451,21 @@ def test_index_cache_evicts_least_recently_used(services, kessel_chunks):
     """Each cached index holds its vectors and every chunk's text, so an unbounded cache grows
     with the size of the library rather than with what is being read."""
     services.settings.index_cache_size = 2
-    for book_id in ("book-a", "book-b", "book-c"):
-        services.metadata.upsert_book(
-            book_id=book_id,
-            title=book_id,
+    for content_id in ("content-a", "content-b", "content-c"):
+        services.metadata.upsert_content(
+            content_id=content_id,
+            title=content_id,
             chunks=kessel_chunks,
             embedding_model=services.embedder.model_name,
             transcription_model="fixture",
         )
 
-    services.index_for("book-a")
-    services.index_for("book-b")
-    services.index_for("book-a")          # refreshes a, so b is now the oldest
-    services.index_for("book-c")
+    services.index_for("content-a")
+    services.index_for("content-b")
+    services.index_for("content-a")          # refreshes a, so b is now the oldest
+    services.index_for("content-c")
 
-    assert set(services._indexes) == {"book-a", "book-c"}
+    assert set(services._indexes) == {"content-a", "content-c"}
     assert len(services._indexes) == 2
 
 
@@ -476,20 +476,20 @@ def test_index_is_rebuilt_when_the_file_is_missing(client, services):
     assert not directory.exists(), "fixture stored no index, so this exercises the rebuild"
 
     body = client.post(
-        "/qa/ask", json={"query": "Who was the keeper?", "book_id": "kessel-point"}
+        "/qa/ask", json={"query": "Who was the keeper?", "content_id": "kessel-point"}
     ).json()
     assert body["retrieved"]
     assert directory.exists(), "rebuild should persist the index it just created"
 
 
 def test_delete_book_removes_it(client):
-    assert client.delete("/books/kessel-point").status_code == 204
-    assert client.get("/books").json() == []
-    assert client.get("/books/kessel-point").status_code == 404
+    assert client.delete("/content/kessel-point").status_code == 204
+    assert client.get("/content").json() == []
+    assert client.get("/content/kessel-point").status_code == 404
 
 
 def test_delete_unknown_book_is_404(client):
-    assert client.delete("/books/nope").status_code == 404
+    assert client.delete("/content/nope").status_code == 404
 
 
 def test_upload_rejects_an_unsupported_format(client):
@@ -549,8 +549,8 @@ def test_upload_accepts_audio_and_returns_a_job(client, monkeypatch):
 
     captured = {}
 
-    def fake_ingestion(services, job_id, book_id, title, author, user_email, audio, batch_size=0):
-        captured.update(job_id=job_id, book_id=book_id, title=title, files=[p.name for p in audio])
+    def fake_ingestion(services, job_id, content_id, title, author, user_email, audio, batch_size=0):
+        captured.update(job_id=job_id, content_id=content_id, title=title, files=[p.name for p in audio])
         services.jobs.complete(job_id, "stubbed")
 
     monkeypatch.setattr(routes, "run_ingestion", fake_ingestion)
@@ -561,7 +561,7 @@ def test_upload_accepts_audio_and_returns_a_job(client, monkeypatch):
             ("files", ("01-chapter.wav", io.BytesIO(b"RIFF payload one"), "audio/wav")),
             ("files", ("02-chapter.wav", io.BytesIO(b"RIFF payload two"), "audio/wav")),
         ],
-        data={"title": "New Book", "author": "A Narrator", "user_email": "reader@example.com"},
+        data={"title": "New Content", "author": "A Narrator", "user_email": "reader@example.com"},
     )
     assert response.status_code == 202
     body = response.json()
@@ -574,7 +574,7 @@ def test_upload_accepts_audio_and_returns_a_job(client, monkeypatch):
 
 
 def test_job_lifecycle_and_progress(client, services):
-    job = services.jobs.create(book_id="kessel-point", title="X", user_email="r@example.com")
+    job = services.jobs.create(content_id="kessel-point", title="X", user_email="r@example.com")
     assert client.get(f"/jobs/{job.job_id}").json()["progress"] == 0.0
 
     services.jobs.advance(job.job_id, "embedding", "40 chunks")
@@ -594,9 +594,9 @@ def test_unknown_job_is_404(client):
 
 
 def test_jobs_listed_per_user(client, services):
-    services.jobs.create(book_id="a", user_email="one@example.com")
-    services.jobs.create(book_id="b", user_email="one@example.com")
-    services.jobs.create(book_id="c", user_email="two@example.com")
+    services.jobs.create(content_id="a", user_email="one@example.com")
+    services.jobs.create(content_id="b", user_email="one@example.com")
+    services.jobs.create(content_id="c", user_email="two@example.com")
 
     assert len(client.get("/jobs/user/one@example.com").json()) == 2
     assert len(client.get("/jobs/user/two@example.com").json()) == 1
@@ -610,7 +610,7 @@ def test_process_audio_without_stored_files_is_404(client):
 def test_openapi_schema_is_generated(client):
     schema = client.get("/openapi.json").json()
     paths = schema["paths"]
-    for expected in ("/health", "/books", "/qa/ask", "/upload-audio", "/jobs/{job_id}"):
+    for expected in ("/health", "/content", "/qa/ask", "/upload-audio", "/jobs/{job_id}"):
         assert expected in paths, expected
 
 
@@ -639,7 +639,7 @@ def test_refusal_offers_no_playback_links(client):
         "/qa/ask",
         json={
             "query": "What happened to the Marianne?",
-            "book_id": "kessel-point",
+            "content_id": "kessel-point",
             "until_chapter": 1,
         },
     ).json()
@@ -663,19 +663,19 @@ def test_book_order_is_by_filename_not_arrival():
     and on reprocess would assign the same file different chapters by different code paths."""
     from pathlib import Path
 
-    from app.api.routes import in_book_order
+    from app.api.routes import in_content_order
 
     arrival = [Path("03-c.mp3"), Path("01-a.mp3"), Path("02-b.mp3")]
-    assert [p.name for p in in_book_order(arrival)] == ["01-a.mp3", "02-b.mp3", "03-c.mp3"]
+    assert [p.name for p in in_content_order(arrival)] == ["01-a.mp3", "02-b.mp3", "03-c.mp3"]
 
 
 def test_book_order_is_case_insensitive():
     from pathlib import Path
 
-    from app.api.routes import in_book_order
+    from app.api.routes import in_content_order
 
     mixed = [Path("Beta.mp3"), Path("alpha.mp3")]
-    assert [p.name for p in in_book_order(mixed)] == ["alpha.mp3", "Beta.mp3"]
+    assert [p.name for p in in_content_order(mixed)] == ["alpha.mp3", "Beta.mp3"]
 
 
 def test_the_audio_listing_agrees_with_ingestion_on_chapter_numbers(client, monkeypatch):
@@ -688,12 +688,12 @@ def test_the_audio_listing_agrees_with_ingestion_on_chapter_numbers(client, monk
 
     captured = {}
 
-    def fake_ingestion(services, job_id, book_id, title, author, user_email, audio, batch_size=0):
+    def fake_ingestion(services, job_id, content_id, title, author, user_email, audio, batch_size=0):
         captured["chapters"] = {
             path.name: chapter for path, chapter in zip(audio, detect_chapters(audio))
         }
-        services.metadata.upsert_book(
-            book_id=book_id,
+        services.metadata.upsert_content(
+            content_id=content_id,
             title=title,
             chunks=[],
             author=author,
@@ -713,12 +713,12 @@ def test_the_audio_listing_agrees_with_ingestion_on_chapter_numbers(client, monk
             ("files", ("alpha.wav", io.BytesIO(b"RIFF a"), "audio/wav")),
             ("files", ("mike.wav", io.BytesIO(b"RIFF m"), "audio/wav")),
         ],
-        data={"title": "Unnumbered Book"},
+        data={"title": "Unnumbered Content"},
     )
     assert response.status_code == 202
-    book_id = response.json()["book_id"]
+    content_id = response.json()["content_id"]
 
-    listing = client.get(f"/books/{book_id}/audio")
+    listing = client.get(f"/content/{content_id}/audio")
     assert listing.status_code == 200
     listed = {item["filename"]: item["chapter_id"] for item in listing.json()}
 
@@ -727,7 +727,7 @@ def test_the_audio_listing_agrees_with_ingestion_on_chapter_numbers(client, monk
 
 
 def test_multiple_files_become_one_book_with_ordered_chapters(client, monkeypatch):
-    """One request, one book. Uploading separately would create a book per file, which is the
+    """One request, one content. Uploading separately would create a content per file, which is the
     mistake the multi-file form exists to prevent."""
     import io
 
@@ -735,9 +735,9 @@ def test_multiple_files_become_one_book_with_ordered_chapters(client, monkeypatc
 
     captured = {}
 
-    def fake_ingestion(services, job_id, book_id, title, author, user_email, audio, batch_size=0):
+    def fake_ingestion(services, job_id, content_id, title, author, user_email, audio, batch_size=0):
         captured["files"] = [p.name for p in audio]
-        captured["book_id"] = book_id
+        captured["content_id"] = content_id
         services.jobs.complete(job_id, "stubbed")
 
     monkeypatch.setattr(routes, "run_ingestion", fake_ingestion)
@@ -757,4 +757,40 @@ def test_multiple_files_become_one_book_with_ordered_chapters(client, monkeypatc
 
     assert captured["files"] == ["01-first.wav", "02-second.wav", "03-third.wav"]
     assert body["files"] == captured["files"], "the response must report the order actually used"
-    assert len({body["book_id"], captured["book_id"]}) == 1, "all files belong to one book"
+    assert len({body["content_id"], captured["content_id"]}) == 1, "all files belong to one content"
+
+
+# ------------------------------------------------------- the one-release compatibility window
+#
+# Phase 0.5 renamed `book` to `content` across the API. Two separate surfaces break for an outside
+# client, and the plan is explicit that fixing only the first is worse than fixing neither —
+# a `/books` path alias implies a compatibility promise that the request *body* does not honour.
+
+
+def test_the_deprecated_books_paths_still_answer(client):
+    """Path aliases, kept for one release. The in-repo frontend was updated in the same commit, so
+    these exist for clients outside it."""
+    assert client.get("/books").status_code == 200
+    assert client.get("/books").json() == client.get("/content").json()
+    assert client.get("/books/kessel-point").json() == client.get("/content/kessel-point").json()
+
+
+def test_a_legacy_request_body_is_still_accepted(client):
+    """`book_id` is a *field*, not just a path segment. A client outside this repo posts
+    `{"query": ..., "book_id": ...}`, and renaming it silently would 422 every one of them."""
+    legacy = client.post(
+        "/qa/ask", json={"query": "Who was the keeper?", "book_id": "kessel-point"}
+    )
+    current = client.post(
+        "/qa/ask", json={"query": "Who was the keeper?", "content_id": "kessel-point"}
+    )
+
+    assert legacy.status_code == 200
+    assert legacy.json()["answer"] == current.json()["answer"]
+
+
+def test_the_deprecated_spelling_is_not_advertised(client):
+    """Kept out of the OpenAPI document, so nothing new gets written against it."""
+    paths = client.get("/openapi.json").json()["paths"]
+    assert "/content" in paths
+    assert "/books" not in paths

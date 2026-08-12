@@ -213,7 +213,7 @@ class Chunker:
             return body
 
         # Stopping at one word rather than zero: dropping the last one would return "", and the
-        # caller skips empty bodies, so an oversized word would vanish from the book in silence.
+        # caller skips empty bodies, so an oversized word would vanish from the recording in silence.
         words = body.split()
         while len(words) > 1 and self._length(" ".join(words)) > self.size:
             words.pop()

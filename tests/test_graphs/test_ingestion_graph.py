@@ -1,4 +1,4 @@
-"""The ingestion graph: per-file isolation, and refusing to index a partial book.
+"""The ingestion graph: per-file isolation, and refusing to index a partial content.
 
 Two properties carry this file. **One bad file must not destroy eleven good transcripts** — that
 is defect #3, and it cost about two hours per occurrence. And **a partial ingestion must index
@@ -52,7 +52,7 @@ class FakeStore:
     def __init__(self):
         self.upserted: list[dict] = []
 
-    def upsert_book(self, **kwargs):
+    def upsert_content(self, **kwargs):
         self.upserted.append(kwargs)
 
 
@@ -68,7 +68,7 @@ def audio(tmp_path):
 
 def initial(audio, tmp_path, **overrides) -> dict:
     base = {
-        "book_id": "kessel",
+        "content_id": "kessel",
         "title": "The Lighthouse",
         "author": "Fixture",
         "user_email": "reader@example.com",
@@ -109,7 +109,7 @@ def test_a_whole_book_is_transcribed_chunked_and_indexed(graph, audio, tmp_path)
 
 
 def test_the_fan_in_puts_the_book_back_in_chapter_order(graph, audio, tmp_path):
-    """Branches finish out of order. `assemble_book` sorts internally so the timeline is safe
+    """Branches finish out of order. `assemble_content` sorts internally so the timeline is safe
     either way, but `parts[0].transcript.model` and the warning order are not."""
     final = graph(FakeTranscriber()).invoke(initial(audio, tmp_path), config=ingestion_config())
     assert [part.chapter_id for part in final["parts"]] == [1, 2, 3]
@@ -161,12 +161,12 @@ def test_a_retry_re_decodes_only_the_file_that_failed(graph, audio, tmp_path):
     assert final["chapter_count"] == 3
 
 
-# ------------------------------------------------------------------ a partial book indexes nothing
+# ------------------------------------------------------------------ a partial recording indexes nothing
 
 
 def test_a_failed_file_indexes_nothing(graph, audio, tmp_path):
     """The spoiler argument, asserted. Indexing two of three chapters would shift chapter 3's
-    book-absolute times earlier, `assert_retrieval_order` would still pass, and a listener's
+    recording-absolute times earlier, `assert_retrieval_order` would still pass, and a listener's
     cutoff would be computed against a compressed timeline."""
     store = FakeStore()
     graph(FakeTranscriber(fail_on=("02-chapter.wav",)), store).invoke(
@@ -267,7 +267,7 @@ def test_the_stage_names_still_match_the_job_service(graph, audio, tmp_path):
 
 def test_a_transcript_missing_from_the_cache_is_caught_at_the_fan_in(graph, audio, tmp_path):
     """The fan-in asserts completeness because that is the property a fan-out can genuinely lose —
-    and a book assembled from a subset is the spoiler bug above, arriving silently."""
+    and a recording assembled from a subset is the spoiler bug above, arriving silently."""
     transcriber = FakeTranscriber()
     graph(transcriber).invoke(initial(audio, tmp_path), config=ingestion_config())
 

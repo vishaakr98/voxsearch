@@ -40,7 +40,7 @@ SUMMARY_PATTERNS = (
     r"\boverview\b",
     r"\bso far\b",
 )
-# "What happened" only asks for a summary when it is aimed at a span of the book. Aimed at
+# "What happened" only asks for a summary when it is aimed at a span of the recording. Aimed at
 # an entity — "what happened to the Marianne" — it is a narrow factual question, and
 # treating it as a summary inflates top_k fivefold.
 AMBIGUOUS_SUMMARY_PATTERNS = (r"\bwhat happen(s|ed)?\b",)
@@ -61,7 +61,7 @@ SPECIFIC_PATTERNS = (
 )
 BROAD_PATTERNS = (
     r"\bchapter\b",
-    r"\bwhole (book|story)\b",
+    r"\bwhole (book|recording|story)\b",
     r"\boverall\b",
     r"\bthroughout\b",
     r"\barc\b",

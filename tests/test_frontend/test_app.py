@@ -18,8 +18,8 @@ if str(FRONTEND) not in sys.path:
 
 AppTest = pytest.importorskip("streamlit.testing.v1").AppTest
 
-BOOK = {
-    "book_id": "kessel-point",
+CONTENT = {
+    "content_id": "kessel-point",
     "title": "The Lighthouse at Kessel Point",
     "author": "Fixture",
     "chapter_count": 3,
@@ -28,7 +28,7 @@ BOOK = {
     "created_at": "2026-08-04T00:00:00+00:00",
 }
 DETAIL = {
-    **BOOK,
+    **CONTENT,
     "embedding_model": "all-MiniLM-L6-v2",
     "transcription_model": "faster-whisper-base",
     "chapters": [
@@ -43,7 +43,7 @@ HEALTH = {
     "llm_model": "gpt-4o",
     "llm_available": True,
     "transcription_model": "base",
-    "books": 1,
+    "content": 1,
 }
 ANSWER = {
     "answer": "Elias Thorn served the light for thirty-one years. [ch1 0:12]",
@@ -72,14 +72,14 @@ def stub(monkeypatch=None, **overrides):
 
     defaults = {
         "health": lambda: HEALTH,
-        "list_books": lambda user_email=None: [BOOK],
-        "get_book": lambda book_id: DETAIL,
-        "list_audio": lambda book_id: [
+        "list_content": lambda user_email=None: [CONTENT],
+        "get_content": lambda content_id: DETAIL,
+        "list_audio": lambda content_id: [
             {"filename": "01-chapter.aiff", "chapter_id": 1, "size_bytes": 3040292}
         ],
-        "audio_bytes": lambda base, book_id, filename: b"FAKEAUDIO",
+        "audio_bytes": lambda base, content_id, filename: b"FAKEAUDIO",
         "index_stats": lambda: [
-            {"book_id": "kessel-point", "vectors": 18, "dimension": 384,
+            {"content_id": "kessel-point", "vectors": 18, "dimension": 384,
              "embedding_model": "all-MiniLM-L6-v2", "chapters": [1, 2, 3], "duration_seconds": 192.0}
         ],
         "list_jobs": lambda user_email: [],
@@ -117,10 +117,10 @@ def test_chapter_limit_reveals_a_slider(monkeypatch):
     assert app.slider[0].max == 3
 
 
-def test_no_books_does_not_crash(monkeypatch):
-    app = stub(monkeypatch, list_books=lambda user_email=None: []).run()
+def test_no_recordings_does_not_crash(monkeypatch):
+    app = stub(monkeypatch, list_content=lambda user_email=None: []).run()
     assert not app.exception
-    assert any("No books yet" in str(item.value) for item in app.info)
+    assert any("No recordings yet" in str(item.value) for item in app.info)
 
 
 def test_unreachable_api_shows_a_message_not_a_traceback(monkeypatch):
@@ -179,11 +179,11 @@ def test_timestamp_formatting():
 
 
 def test_playback_offset_is_relative_to_the_chapter_file():
-    """Citations are book-absolute but each chapter's audio file restarts at zero. Seeking with the
+    """Citations are content-absolute but each chapter's audio file restarts at zero. Seeking with the
     raw citation would land further in the later the chapter appears."""
     from format import playback_offset
 
-    # a citation at 92.9s book-absolute is 23.7s into chapter 2, which starts at 69.2s
+    # a citation at 92.9s recording-absolute is 23.7s into chapter 2, which starts at 69.2s
     assert playback_offset(92.9, 69.2) == 23
     assert playback_offset(12.1, 0.0) == 12
     assert playback_offset(5.0, 69.2) == 0, "never negative"

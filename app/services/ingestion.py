@@ -11,7 +11,7 @@ from app.nodes.chunking.chunk import Chunk
 from app.nodes.embedding.embed import Embedder
 from app.nodes.transcription.transcribe import WhisperTranscriber
 from app.services import tracing
-from app.services.faiss_service import BookIndex, build_index, save_index
+from app.services.faiss_service import ContentIndex, build_index, save_index
 from app.services.metadata_service import MetadataStore
 
 logger = logging.getLogger(__name__)
@@ -25,7 +25,7 @@ class IngestionError(RuntimeError):
 
 @dataclass
 class IngestionResult:
-    book_id: str
+    content_id: str
     chunk_count: int
     chapter_count: int
     duration_seconds: float
@@ -33,9 +33,9 @@ class IngestionResult:
     warnings: list[str] = field(default_factory=list)
 
 
-def ingest_book(
+def ingest_content(
     audio_paths: Sequence[str | Path],
-    book_id: str,
+    content_id: str,
     title: str,
     embedder: Embedder,
     transcriber: WhisperTranscriber,
@@ -46,7 +46,7 @@ def ingest_book(
     on_stage: StageCallback | None = None,
     transcript_dir: Path | None = None,
 ) -> IngestionResult:
-    """Audio files to a searchable, persisted book.
+    """Audio files to a searchable, persisted recording.
 
     A thin wrapper over `app/graphs/ingestion_graph.py` since Phase 8 step 2. The signature and
     the `IngestionError` contract are unchanged, so `routes.py` and its stub tests are untouched.
@@ -72,18 +72,18 @@ def ingest_book(
 
     graph = build_ingestion_graph(embedder, transcriber, metadata, report)
 
-    # Traced as one run per book. No model calls here, but the stage that dominates the wall clock
+    # Traced as one run per recording. No model calls here, but the stage that dominates the wall clock
     # is transcription and its throughput varies with how hard the machine has been working —
     # which a trace shows per ingestion, where the benchmark harness only shows it on demand.
     with tracing.span(
-        f"ingest:{book_id}",
+        f"ingest:{content_id}",
         files=len(paths),
         batch_size=getattr(transcriber, "batch_size", 0),
         transcription_model=getattr(transcriber, "transcript_model", ""),
     ):
         final = graph.invoke(
             {
-                "book_id": book_id,
+                "content_id": content_id,
                 "title": title,
                 "author": author,
                 "user_email": user_email,
@@ -109,7 +109,7 @@ def ingest_book(
         raise IngestionError(f"ingestion halted without indexing — {reasons}")
 
     return IngestionResult(
-        book_id=book_id,
+        content_id=content_id,
         chunk_count=final["chunk_count"],
         chapter_count=final["chapter_count"],
         duration_seconds=final["duration_seconds"],
@@ -118,15 +118,15 @@ def ingest_book(
     )
 
 
-def rebuild_index(book_id: str, embedder: Embedder, metadata: MetadataStore, index_dir: Path) -> BookIndex:
+def rebuild_index(content_id: str, embedder: Embedder, metadata: MetadataStore, index_dir: Path) -> ContentIndex:
     """Rebuilds a FAISS index from stored chunks.
 
     Possible because SQLite holds chunk text, so recovering a lost or corrupt index costs one
     round of embedding rather than re-transcribing hours of audio.
     """
-    chunks = metadata.get_chunks(book_id)
+    chunks = metadata.get_chunks(content_id)
     if not chunks:
-        raise IngestionError(f"no chunks stored for book {book_id!r}")
+        raise IngestionError(f"no chunks stored for content {content_id!r}")
     index = build_index(chunks, embedder.encode_chunks(chunks), embedder.model_name)
-    save_index(index, index_dir / book_id)
+    save_index(index, index_dir / content_id)
     return index

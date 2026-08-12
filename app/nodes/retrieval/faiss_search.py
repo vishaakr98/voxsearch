@@ -8,11 +8,11 @@ from app.nodes.embedding.embed import Embedder
 from app.nodes.retrieval.query_analysis import DEFAULT_TOP_K
 from app.nodes.retrieval.spoiler_filter import IndexProvider
 from app.services.faiss_service import SearchHit
-from app.services.langchain_adapters import BookRetriever, VoxEmbeddings, documents_to_dicts
+from app.services.langchain_adapters import ContentRetriever, VoxEmbeddings, documents_to_dicts
 
 
 def make_faiss_search(embedder: Embedder, index_provider: IndexProvider):
-    """Retrieves through a `BaseRetriever` over this book's index.
+    """Retrieves through a `BaseRetriever` over this recording's index.
 
     Hits are flattened to plain dicts before entering state: LangGraph checkpointers
     serialise state, so dataclasses and numpy arrays would either fail to persist or bind
@@ -31,8 +31,8 @@ def make_faiss_search(embedder: Embedder, index_provider: IndexProvider):
     embeddings = VoxEmbeddings(embedder)
 
     def faiss_search(state: QueryState) -> dict:
-        retriever = BookRetriever(
-            index=index_provider(state["book_id"]),
+        retriever = ContentRetriever(
+            index=index_provider(state["content_id"]),
             embeddings=embeddings,
             top_k=state.get("top_k", DEFAULT_TOP_K),
         )

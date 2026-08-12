@@ -37,8 +37,8 @@ class Settings(BaseSettings):
     chunk_overlap_ratio: float = 0.20
     silence_gap_seconds: float = 2.0
 
-    # Books whose index stays resident. Each entry holds the vectors and every chunk's text —
-    # roughly 2-3 MB for a 12-hour book — so an unbounded cache grows with the library rather than
+    # Recordings whose index stays resident. Each entry holds the vectors and every chunk's text —
+    # roughly 2-3 MB for a 12-hour recording — so an unbounded cache grows with the library rather than
     # with what is actually being read.
     index_cache_size: int = 8
 
@@ -50,11 +50,11 @@ class Settings(BaseSettings):
     whisper_vad_filter: bool = True
     # 0 runs Whisper sequentially. A positive value uses faster-whisper's batched pipeline, which
     # measured 14.6x realtime against 5.6x on a LibriVox recording — 48 minutes instead of 127 for
-    # a 12-hour book. The cost is coarser segments (26s average versus 4s), so a citation can start
+    # a 12-hour recording. The cost is coarser segments (26s average versus 4s), so a citation can start
     # playback up to ~26s before the line it refers to. Off by default: citation precision is a
-    # headline feature, and this is a per-book decision, not a global one.
+    # headline feature, and this is a per-recording decision, not a global one.
     whisper_batch_size: int = 0
-    # What `fast=true` on an upload means. Batching is offered per book rather than set globally,
+    # What `fast=true` on an upload means. Batching is offered per recording rather than set globally,
     # so this is the size that choice selects, not a default applied to everything.
     whisper_fast_batch_size: int = 8
     # Beam width. Measured on a full LibriVox chapter, greedy decoding runs 1.47x faster and
@@ -65,7 +65,7 @@ class Settings(BaseSettings):
     # Empty auto-detects, which costs one encoder pass per file. Naming the language skips it, and
     # the multilingual "base" checkpoint needs it to skip: base.en would short-circuit on its own.
     whisper_language: str = ""
-    # How many of a book's files are transcribed at once, and how CTranslate2 is told to divide
+    # How many of a recording's files are transcribed at once, and how CTranslate2 is told to divide
     # the machine between them. One file cannot keep eight cores busy: measured over four chapters
     # of real narration on an M3, four files at two threads each ran 1.44x faster than one file
     # using every core, while two files at four threads each was *slower* than sequential. The
@@ -143,7 +143,7 @@ class Settings(BaseSettings):
     # labelled a chunk with 0.126 cosine similarity as directly answering the question. A frontier
     # judge is the thing that failure was waiting for.
     #
-    # Not yet re-measured: run `evaluation.sweep --ablate-rerank` against a real book. If hit@1 is
+    # Not yet re-measured: run `evaluation.sweep --ablate-rerank` against a real recording. If hit@1 is
     # still lower with this on, turn it back off. The reason it was ever off was measurement.
     enable_reranking: bool = True
     relevance_threshold: float = 0.4

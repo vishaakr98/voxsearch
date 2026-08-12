@@ -25,7 +25,7 @@ from langchain_core.retrievers import BaseRetriever
 from pydantic import ConfigDict
 
 from app.nodes.embedding.embed import Embedder
-from app.services.faiss_service import BookIndex, SearchHit
+from app.services.faiss_service import ContentIndex, SearchHit
 
 
 class VoxEmbeddings(Embeddings):
@@ -57,8 +57,8 @@ class VoxEmbeddings(Embeddings):
         return self._embedder.encode([text])[0].tolist()
 
 
-class BookRetriever(BaseRetriever):
-    """`BaseRetriever` over one book's index. Renamed to `ContentRetriever` by Phase 0.5.
+class ContentRetriever(BaseRetriever):
+    """`BaseRetriever` over one recording's index.
 
     **How the listener's progress arrives, and why it is the raw bounds.** `until_chapter` and
     `until_time_seconds` are declared per-call keyword arguments. Declaring them is what sets
@@ -70,7 +70,7 @@ class BookRetriever(BaseRetriever):
     survives chains by reading `config["configurable"]`.
 
     The failure mode if a kwarg is dropped is deliberately the mild one. Passing the **raw bounds**
-    rather than a precomputed cutoff means a dropped kwarg searches the whole book — a
+    rather than a precomputed cutoff means a dropped kwarg searches the whole recording — a
     retrieval-breadth bug — instead of handing `BookIndex.search` a permissive selector, which
     would be a spoiler leak. `BookIndex.search` computes the permitted region itself, from the
     bounds, in the one place allowed to. **Do not "simplify" this by passing a selector.**
@@ -78,7 +78,7 @@ class BookRetriever(BaseRetriever):
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    index: BookIndex
+    index: ContentIndex
     embeddings: VoxEmbeddings
     top_k: int = 10
 

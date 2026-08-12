@@ -121,7 +121,7 @@ def test_graph_with_an_llm_returns_a_generated_answer(answering_graph):
 
 def test_context_is_ordered_chronologically_not_by_relevance(answering_graph):
     graph, _ = answering_graph
-    final = graph.invoke(new_query_state("Summarise the whole book", "kessel-point"))
+    final = graph.invoke(new_query_state("Summarise the whole content", "kessel-point"))
     positions = [(c["chapter_id"], c["start_time"]) for c in final["context_chunks"]]
     assert positions == sorted(positions)
 
@@ -136,7 +136,7 @@ def test_audio_references_describe_what_the_model_actually_saw(answering_graph):
 
 def test_summary_query_retrieves_more_widely(query_graph):
     narrow = query_graph.invoke(new_query_state("Who was the keeper?", "kessel-point"))
-    broad = query_graph.invoke(new_query_state("Summarise the whole book", "kessel-point"))
+    broad = query_graph.invoke(new_query_state("Summarise the whole content", "kessel-point"))
     assert len(broad["retrieved_chunks"]) > len(narrow["retrieved_chunks"])
 
 
@@ -167,7 +167,7 @@ def test_no_permitted_content_routes_to_the_terminal_branch(late_start_graph):
 
 
 def test_zero_progress_means_no_filter_not_no_access(late_start_graph):
-    """The spec overloads 0 as "unset", so a listener at position 0 sees the whole book
+    """The spec overloads 0 as "unset", so a listener at position 0 sees the whole content
     rather than nothing. Documented here because the sentinel collides with a meaningful
     value and the behaviour is surprising."""
     final = late_start_graph.invoke(
@@ -259,7 +259,7 @@ def test_requery_searches_the_rewrite_but_answers_the_original_question(embedder
 
 def test_relevance_filtering_narrows_what_reaches_the_model(answering_graph):
     graph, _ = answering_graph
-    final = graph.invoke(new_query_state("Summarise the whole book", "kessel-point"))
+    final = graph.invoke(new_query_state("Summarise the whole content", "kessel-point"))
     assert final["relevant_chunks"]
     assert len(final["context_chunks"]) <= len(final["retrieved_chunks"])
 
@@ -285,7 +285,7 @@ def test_the_postcondition_node_lets_a_clean_answer_through(index_provider):
     """The happy case, asserted so the guard is known to be permissive as well as strict."""
     node = make_spoiler_postcondition(index_provider)
     state = {
-        "book_id": "kessel-point",
+        "content_id": "kessel-point",
         "context_chunks": [{"position": 0}],
         "until_chapter": 0,
         "until_time_seconds": 0.0,
@@ -303,7 +303,7 @@ def test_the_postcondition_node_raises_when_a_forbidden_chunk_reaches_the_answer
     """
     node = make_spoiler_postcondition(index_provider)
     state = {
-        "book_id": "kessel-point",
+        "content_id": "kessel-point",
         # A position far past anything chapter 1 permits.
         "context_chunks": [{"position": 0}, {"position": 999}],
         "until_chapter": 1,

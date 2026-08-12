@@ -24,7 +24,7 @@ def init_state() -> None:
 
 
 def sidebar() -> tuple[dict | None, int, float]:
-    """Returns the selected book and the listener's progress.
+    """Returns the selected content and the listener's progress.
 
     Progress lives in the sidebar rather than the chat because it applies to every question, and
     burying the control that decides what the assistant may reveal would make spoiler leaks feel
@@ -52,17 +52,17 @@ def sidebar() -> tuple[dict | None, int, float]:
             )
 
         try:
-            books = api.list_books()
+            content = api.list_content()
         except api.ApiError as error:
             st.error(str(error))
             st.stop()
 
-        if not books:
-            st.info("No books yet. Add one from the Upload tab.")
+        if not content:
+            st.info("No recordings yet. Add one from the Upload tab.")
             return None, 0, 0.0
 
-        labels = {f"{b['title']} ({b['chapter_count']} ch)": b for b in books}
-        chosen = labels[st.selectbox("Book", list(labels))]
+        labels = {f"{b['title']} ({b['chapter_count']} ch)": b for b in content}
+        chosen = labels[st.selectbox("Content", list(labels))]
 
         st.divider()
         st.subheader("How far have you listened?")
@@ -77,20 +77,20 @@ def sidebar() -> tuple[dict | None, int, float]:
         elif mode == "Time":
             total = int(chosen["duration_seconds"]) or 1
             until_time = float(
-                st.slider("Up to", 0, total, total, format="%ds", help="seconds into the book")
+                st.slider("Up to", 0, total, total, format="%ds", help="seconds into the recording")
             )
             st.caption(f"= {timestamp(until_time)} of {timestamp(total)}")
 
         return chosen, until_chapter, until_time
 
 
-def render_answer(book_id: str, result: dict) -> None:
+def render_answer(content_id: str, result: dict) -> None:
     st.markdown(result["answer"])
 
     references = result.get("audio_references") or []
     if references:
         st.caption("Listen to the passages this answer cites:")
-        audio_files = {a["chapter_id"]: a["filename"] for a in _audio_index(book_id)}
+        audio_files = {a["chapter_id"]: a["filename"] for a in _audio_index(content_id)}
         for reference in references:
             filename = audio_files.get(reference["chapter_id"])
             label = f"Chapter {reference['chapter_id']} at {timestamp(reference['start_time'])}"
@@ -98,7 +98,7 @@ def render_answer(book_id: str, result: dict) -> None:
                 st.caption(f"· {label} (audio not stored)")
                 continue
             with st.expander(label):
-                payload = api.audio_bytes(api.base_url(), book_id, filename)
+                payload = api.audio_bytes(api.base_url(), content_id, filename)
                 if payload is None:
                     st.caption("Audio could not be loaded.")
                 else:
@@ -106,7 +106,7 @@ def render_answer(book_id: str, result: dict) -> None:
                         payload,
                         start_time=playback_offset(
                             reference["start_time"],
-                            _chapter_start(book_id, reference["chapter_id"]),
+                            _chapter_start(content_id, reference["chapter_id"]),
                         ),
                     )
 
@@ -142,39 +142,39 @@ def render_answer(book_id: str, result: dict) -> None:
 
 
 @st.cache_data(show_spinner=False, ttl=300)
-def _audio_index(book_id: str) -> list[dict]:
+def _audio_index(content_id: str) -> list[dict]:
     try:
-        return api.list_audio(book_id)
+        return api.list_audio(content_id)
     except api.ApiError:
         return []
 
 
 @st.cache_data(show_spinner=False, ttl=300)
-def _chapter_starts(book_id: str) -> dict[int, float]:
+def _chapter_starts(content_id: str) -> dict[int, float]:
     try:
-        detail = api.get_book(book_id)
+        detail = api.get_content(content_id)
     except api.ApiError:
         return {}
     return {c["chapter_id"]: c["start_time"] for c in detail.get("chapters", [])}
 
 
-def _chapter_start(book_id: str, chapter_id: int) -> float:
-    return _chapter_starts(book_id).get(chapter_id, 0.0)
+def _chapter_start(content_id: str, chapter_id: int) -> float:
+    return _chapter_starts(content_id).get(chapter_id, 0.0)
 
 
-def chat_tab(book: dict, until_chapter: int, until_time: float) -> None:
-    book_id = book["book_id"]
-    history = st.session_state.history.setdefault(book_id, [])
+def chat_tab(content: dict, until_chapter: int, until_time: float) -> None:
+    content_id = content["content_id"]
+    history = st.session_state.history.setdefault(content_id, [])
 
     st.caption(
-        f"Asking about **{book['title']}** · {progress_summary(until_chapter, until_time)}"
+        f"Asking about **{content['title']}** · {progress_summary(until_chapter, until_time)}"
     )
 
     for entry in history:
         with st.chat_message("user"):
             st.write(entry["question"])
         with st.chat_message("assistant"):
-            render_answer(book_id, entry["result"])
+            render_answer(content_id, entry["result"])
 
     question = st.chat_input("Ask about this recording")
     if not question:
@@ -184,19 +184,19 @@ def chat_tab(book: dict, until_chapter: int, until_time: float) -> None:
         st.write(question)
     with st.chat_message("assistant"):
         try:
-            result = stream_answer(question, book_id, until_chapter, until_time)
+            result = stream_answer(question, content_id, until_chapter, until_time)
         except api.ApiError as error:
             st.error(str(error))
             return
         if result is None:
             st.error("The service ended the answer without returning one.")
             return
-        render_answer(book_id, result)
+        render_answer(content_id, result)
 
     history.append({"question": question, "result": result})
 
 
-def stream_answer(question: str, book_id: str, until_chapter: int, until_time: float) -> dict | None:
+def stream_answer(question: str, content_id: str, until_chapter: int, until_time: float) -> dict | None:
     """Shows the answer forming, and returns the finished payload.
 
     The text is written into a placeholder that is cleared once the real answer is rendered, so
@@ -213,7 +213,7 @@ def stream_answer(question: str, book_id: str, until_chapter: int, until_time: f
     result: dict | None = None
 
     for kind, payload in api.ask_streaming(
-        question, book_id, until_chapter, until_time, st.session_state.user_email
+        question, content_id, until_chapter, until_time, st.session_state.user_email
     ):
         if kind == "start":
             text = ""
@@ -321,24 +321,24 @@ def watch_job(job_id: str) -> None:
 def library_tab() -> None:
     st.subheader("Library")
     try:
-        books = api.list_books()
+        content = api.list_content()
     except api.ApiError as error:
         st.error(str(error))
         return
 
-    if not books:
+    if not content:
         st.info("Nothing here yet.")
         return
 
-    for book in books:
-        with st.expander(f"{book['title']} — {book['author'] or 'unknown'}"):
+    for content in content:
+        with st.expander(f"{content['title']} — {content['author'] or 'unknown'}"):
             columns = st.columns(4)
-            columns[0].metric("Chapters", book["chapter_count"])
-            columns[1].metric("Passages", book["chunk_count"])
-            columns[2].metric("Length", timestamp(book["duration_seconds"]))
-            columns[3].metric("Added", book["created_at"][:10])
+            columns[0].metric("Chapters", content["chapter_count"])
+            columns[1].metric("Passages", content["chunk_count"])
+            columns[2].metric("Length", timestamp(content["duration_seconds"]))
+            columns[3].metric("Added", content["created_at"][:10])
 
-            detail = api.get_book(book["book_id"])
+            detail = api.get_content(content["content_id"])
             st.dataframe(
                 [
                     {
@@ -361,17 +361,17 @@ def library_tab() -> None:
                 st.caption(f":orange[{note}]")
 
             left, right = st.columns(2)
-            if left.button("Re-process audio", key=f"re-{book['book_id']}"):
+            if left.button("Re-process audio", key=f"re-{content['content_id']}"):
                 try:
-                    job = api.reprocess(book["book_id"])
+                    job = api.reprocess(content["content_id"])
                     st.session_state.job_id = job["job_id"]
                     st.info("Re-processing started — see the Upload tab for progress.")
                 except api.ApiError as error:
                     st.error(str(error))
-            if right.button("Delete", key=f"del-{book['book_id']}", type="secondary"):
+            if right.button("Delete", key=f"del-{content['content_id']}", type="secondary"):
                 try:
-                    api.delete_book(book["book_id"])
-                    st.session_state.history.pop(book["book_id"], None)
+                    api.delete_content(content["content_id"])
+                    st.session_state.history.pop(content["content_id"], None)
                     st.rerun()
                 except api.ApiError as error:
                     st.error(str(error))
@@ -386,7 +386,7 @@ def admin_tab() -> None:
         return
 
     columns = st.columns(4)
-    columns[0].metric("Books", status["books"])
+    columns[0].metric("Content", status["content"])
     columns[1].metric("Embeddings", status["embedding_model"])
     columns[2].metric("Transcription", status["transcription_model"])
     columns[3].metric(
@@ -418,7 +418,7 @@ def admin_tab() -> None:
             {
                 "Status": job["status"],
                 "Stage": job["stage"],
-                "Book": job["title"] or job["book_id"],
+                "Content": job["title"] or job["content_id"],
                 "Detail": job["detail"] or job["error"],
                 "Updated": job["updated_at"],
             }
@@ -431,12 +431,12 @@ def admin_tab() -> None:
 
 def main() -> None:
     init_state()
-    book, until_chapter, until_time = sidebar()
+    content, until_chapter, until_time = sidebar()
 
     chat, library, upload, admin = st.tabs(["Ask", "Library", "Upload", "Admin"])
     with chat:
-        if book:
-            chat_tab(book, until_chapter, until_time)
+        if content:
+            chat_tab(content, until_chapter, until_time)
         else:
             st.info("Add a recording first.")
     with library:

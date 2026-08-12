@@ -58,7 +58,7 @@ def test_order_check_allows_equal_times_inside_a_chapter():
 
 def test_order_check_message_names_the_per_file_timestamp_trap():
     chunks, _ = synthetic([(1, 0), (2, 0)])
-    with pytest.raises(ValueError, match="book-absolute"):
+    with pytest.raises(ValueError, match="content-absolute"):
         assert_retrieval_order(chunks)
 
 

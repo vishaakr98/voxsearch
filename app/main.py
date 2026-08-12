@@ -54,12 +54,12 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
 
         available = llm_available(services.llm)
         logger.info(
-            "ready: embeddings=%s llm=%s/%s(%s) books=%d",
+            "ready: embeddings=%s llm=%s/%s(%s) content=%d",
             services.embedder.model_name,
             services.settings.llm_provider,
             services.settings.llm_model_in_use or "-",
             "available" if available else "unavailable",
-            services.metadata.count_books(),
+            services.metadata.count_content(),
         )
         yield
         # Traces are uploaded from a background thread in batches. A server that exits without

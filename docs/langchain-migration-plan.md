@@ -19,14 +19,17 @@
 
 ## 0. Execution record (updated 2026-08-12)
 
-**Done:** Phases **0, 0.5, 1, 2, 3, 4, 5, 8 (both steps)** and **9 step 5**. Suite at **523 tests,
-~14s, no model call** (was 392). Branch `refactor/langchain-migration`, one commit per phase.
+**Done:** Phases **0, 0.5, 1, 2, 3, 4, 5, 8 (both steps)** and **9 (steps 5-9)**. Suite at **547
+tests, ~17s, no model call** (was 392). Branch `refactor/langchain-migration`, one commit per phase.
 
 **All three defects from §1 are now fixed.** Defect #1 in Phase 1, #2 in Phase 2, and #3 in Phase 8
 step 2 — one failed file no longer discards the transcripts that succeeded, and a partial book is
 never indexed.
 
-**Not started:** Phase 6, Phase 7, the rest of Phase 9, Phase 10.
+**Not started:** Phase 6, Phase 7, Phase 10, and Phase 9's LangSmith-SDK adoption (steps 1-4 and
+10 — `langsmith_dataset.py`, `evaluators.py`, the `evaluate(...)` offline call and its guard test).
+Steps 6-9 landed without it: the evaluators and the pipeline mode are the part that produces
+numbers, and they needed no new dependency.
 
 Phase 0.5 is complete: vocabulary, the SQLite migration with its down-migration, both API
 compatibility surfaces, `content_type`/`progress_mode`, episodic per-chapter timelines, mode-aware
@@ -93,7 +96,18 @@ compatibility surfaces, `content_type`/`progress_mode`, episodic per-chapter tim
     cannot add a column to a table that already exists, so a database migrated before
     `content_type`/`progress_mode` landed would keep the old shape forever and every read would
     raise. Split out as `add_progress_columns`, idempotent by `PRAGMA table_info`.
-25. **Phase 9 step 5's `sweep.py` bug is at `:101`, not `:99`** — and it is worse than "a rubber
+26. **A canned-citation test double cannot measure `spoiler_compliance`.** The default
+    `RecordingFakeChat` answers with a fixed `[ch1 0:12]`, so on tight progress bounds it emits a
+    marker past the cutoff and the metric comes out at 0.97 — measuring the fake. The pipeline is
+    correct throughout: `self_check` flags it, generation retries, and the answer ships
+    **disclaimed** with the citation still present, which is the documented degradation. Use a
+    context-echoing model for the clean half, exactly as `tests/test_safety` already does, and keep
+    the hard-coded one for a test that proves the gate *can* fail.
+27. **`no_content` does not fire for a progress variant sitting before its answer span.** It fires
+    only when retrieval returns nothing, and every earlier chunk is still retrievable — the
+    dataset docstring says so. Evidence that the bounds reached the graph is that bounded variants
+    see *fewer chunks*, not that any returns `no_content`.
+28. **Phase 9 step 5's `sweep.py` bug is at `:101`, not `:99`** — and it is worse than "a rubber
     stamp" in general: under `or` it is a rubber stamp for *exactly the two ablations this harness
     exists to run*, since reranking moves MRR and classification moves classifier accuracy, so each
     gets a free pass on the other's number. Now four outcomes with both deltas shown, plus an

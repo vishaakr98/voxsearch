@@ -19,11 +19,16 @@
 
 ## 0. Execution record (updated 2026-08-12)
 
-**Done:** Phase 0, Phase 1, Phase 2, Phase 3. Suite at **426 tests, ~15s, no model call** (was 392).
-Branch `refactor/langchain-migration`, one commit per phase.
+**Done:** Phase 0, Phase 1, Phase 2, Phase 3, **Phase 8 step 1**. Suite at **440 tests, ~14s, no
+model call** (was 392). Branch `refactor/langchain-migration`, one commit per phase.
 
 **Next:** Phase 0.5 (the `book` → `content` rename) has not started. Everything written since Phase 0
-is in the old vocabulary, so §10's warning about its cost growing with delay is now load-bearing.
+is in the old vocabulary — including the new `transcript_cache` module — so §10's warning about its
+cost growing with delay is now load-bearing.
+
+**Still open, and worth keeping in view:** defect #3 (`ingestion.py:181` still calls
+`future.result()`, so one failed file fails the job) is *not* fixed. Phase 8 step 1 makes the retry
+cheap rather than making the job resumable; step 2 is what actually fixes it.
 
 ### Outstanding work this document asked for and did not get
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 from pydantic import BaseModel, Field
 
 from langchain_core.language_models import BaseChatModel
+from langchain_core.prompts import ChatPromptTemplate
 
 from app.config import get_settings
 from app.graphs.states import QueryState
@@ -27,6 +28,19 @@ class RewrittenQuery(BaseModel):
     query: str = Field(description="the rewritten search query")
 
 
+PROMPT = ChatPromptTemplate.from_messages(
+    [
+        ("system", SYSTEM_PROMPT),
+        ("human", "Original question: {query}\nQuery that failed: {previous}"),
+    ]
+)
+
+
+def build_prompt(query: str, previous: str) -> str:
+    """Both values are template variables: the failed query may itself be a model rewrite."""
+    return PROMPT.format_messages(query=query, previous=previous)[-1].text
+
+
 def make_requery(llm: BaseChatModel):
     """Rewrites the search query and widens retrieval, then loops back to search.
 
@@ -44,7 +58,7 @@ def make_requery(llm: BaseChatModel):
         result = structured_or_none(
             llm,
             RewrittenQuery,
-            f"Original question: {state['query']}\nQuery that failed: {previous}",
+            build_prompt(state["query"], previous),
             SYSTEM_PROMPT,
         )
         rewritten = (result.query.strip() if result else "") or previous

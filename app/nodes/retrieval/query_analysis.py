@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from langchain_core.language_models import BaseChatModel
+from langchain_core.prompts import ChatPromptTemplate
 
 from app.config import get_settings
 from app.graphs.states import QueryState
@@ -140,6 +141,16 @@ class QueryClassification(BaseModel):
     query_scope: Literal["narrow", "broad"]
 
 
+PROMPT = ChatPromptTemplate.from_messages(
+    [("system", LLM_SYSTEM_PROMPT), ("human", "Question: {query}")]
+)
+
+
+def build_prompt(query: str) -> str:
+    """The question, passed as a template variable — a user may well type a brace."""
+    return PROMPT.format_messages(query=query)[-1].text
+
+
 def make_query_analysis(llm: BaseChatModel | None = None, enabled: bool | None = None):
     """Classifies the query, by LLM if enabled and available, otherwise by rules.
 
@@ -156,7 +167,7 @@ def make_query_analysis(llm: BaseChatModel | None = None, enabled: bool | None =
             return analyse_query(state)
 
         result = structured_or_none(
-            llm, QueryClassification, f"Question: {state['query']}", LLM_SYSTEM_PROMPT
+            llm, QueryClassification, build_prompt(state["query"]), LLM_SYSTEM_PROMPT
         )
         if result is None:
             fallback = analyse_query(state)

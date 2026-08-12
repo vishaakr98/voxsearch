@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Literal, Sequence
 
+from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel, Field
 
 from langchain_core.language_models import BaseChatModel
@@ -77,11 +78,22 @@ def verify(verdict: ChunkVerdict, chunk_text: str) -> str:
     return "answers"
 
 
+PROMPT = ChatPromptTemplate.from_messages(
+    [("system", SYSTEM_PROMPT), ("human", "Question: {query}\n\nExcerpts:\n\n{excerpts}")]
+)
+
+
 def build_prompt(query: str, chunks: Sequence[dict[str, Any]], offset: int) -> str:
+    """The numbering is a contract: `verify()` maps a verdict back to a chunk by that number.
+
+    The excerpt block is assembled here and passed as a single template *variable* rather than
+    built into the template text. Transcript text is arbitrary, so a chunk containing a brace
+    would otherwise be read as a placeholder and raise at render time.
+    """
     excerpts = "\n\n".join(
         f"{offset + i}. {chunk['text']}" for i, chunk in enumerate(chunks, start=1)
     )
-    return f"Question: {query}\n\nExcerpts:\n\n{excerpts}"
+    return PROMPT.format_messages(query=query, excerpts=excerpts)[-1].text
 
 
 def score_batch(

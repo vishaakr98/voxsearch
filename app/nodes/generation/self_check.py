@@ -6,6 +6,7 @@ from typing import Any, Sequence
 from pydantic import BaseModel, Field
 
 from langchain_core.language_models import BaseChatModel
+from langchain_core.prompts import ChatPromptTemplate
 
 from app.config import get_settings
 from app.graphs.states import QueryState
@@ -149,6 +150,17 @@ def cited_context(answer: str, context_chunks: Sequence[dict[str, Any]], full: s
     return "\n\n".join(blocks) if blocks else full
 
 
+PROMPT = ChatPromptTemplate.from_messages(
+    [("system", SYSTEM_PROMPT), ("human", "Excerpts:\n\n{context}\n\nAnswer:\n\n{answer}")]
+)
+
+
+def build_prompt(answer: str, context: str) -> str:
+    """Both are template variables. The answer is model output and the context is transcript
+    text, so either could contain a brace that a literal template would misread."""
+    return PROMPT.format_messages(context=context, answer=answer)[-1].text
+
+
 def check_grounding(llm: BaseChatModel, answer: str, context: str) -> tuple[list[str], int]:
     """Extractive grounding check: returns unsupported claims and the number examined.
 
@@ -157,9 +169,7 @@ def check_grounding(llm: BaseChatModel, answer: str, context: str) -> tuple[list
     quote it produces is then verified against the context in code, so an invented support is
     caught rather than believed.
     """
-    report = structured_or_none(
-        llm, GroundingReport, f"Excerpts:\n\n{context}\n\nAnswer:\n\n{answer}", SYSTEM_PROMPT
-    )
+    report = structured_or_none(llm, GroundingReport, build_prompt(answer, context), SYSTEM_PROMPT)
     if report is None or not report.claims:
         return [], 0
 

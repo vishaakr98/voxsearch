@@ -12,7 +12,7 @@ from app.config import Settings
 from app.main import create_app
 from app.services.job_service import JobStore
 from app.services.metadata_service import MetadataStore
-from tests.conftest import ScriptedLLM, label_every_excerpt
+from tests.conftest import RecordingFakeChat, label_every_excerpt
 
 
 @pytest.fixture
@@ -35,7 +35,7 @@ def services(tmp_path, embedder, kessel_chunks):
         metadata=MetadataStore(settings.database_path),
         jobs=JobStore(settings.database_path),
         embedder=embedder,
-        llm=ScriptedLLM(handlers={"RelevanceVerdicts": label_every_excerpt("answers")}),
+        llm=RecordingFakeChat(handlers={"RelevanceVerdicts": label_every_excerpt("answers")}),
     )
     container.metadata.upsert_book(
         book_id="kessel-point",
@@ -61,14 +61,14 @@ def fail_open_client(services):
 
     The default `services` model handles RelevanceVerdicts, so a happy-path question finishes with
     an empty `errors` list — and an empty list cannot tell an accumulating reducer apart from a
-    shallow merge that overwrites it. Dropping every handler makes `ScriptedLLM.structured` return
+    shallow merge that overwrites it. Dropping every handler makes the double return
     None throughout, so `analyse_query` and `score_relevance` each append their fail-open string.
     Two writers is the minimum that makes the difference observable.
 
     The graph is compiled lazily from `services.llm`, so replacing it before the first request is
     enough; nothing at startup touches `Services.graph`.
     """
-    services.llm = ScriptedLLM()
+    services.llm = RecordingFakeChat()
     with TestClient(create_app(services=services)) as test_client:
         yield test_client
 

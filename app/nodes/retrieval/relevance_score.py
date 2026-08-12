@@ -4,9 +4,11 @@ from typing import Any, Literal, Sequence
 
 from pydantic import BaseModel, Field
 
+from langchain_core.language_models import BaseChatModel
+
 from app.config import get_settings
 from app.graphs.states import QueryState
-from app.services.llm_service import LLM, structured_or_none
+from app.services.llm_service import structured_or_none
 
 Label = Literal["answers", "context", "tangential", "irrelevant"]
 
@@ -83,7 +85,7 @@ def build_prompt(query: str, chunks: Sequence[dict[str, Any]], offset: int) -> s
 
 
 def score_batch(
-    llm: LLM, query: str, chunks: Sequence[dict[str, Any]], offset: int
+    llm: BaseChatModel, query: str, chunks: Sequence[dict[str, Any]], offset: int
 ) -> dict[int, float] | None:
     """Scores one batch, or returns None if the model's verdicts cannot be trusted.
 
@@ -107,7 +109,7 @@ def score_batch(
     return scores
 
 
-def make_relevance_score(llm: LLM, enabled: bool | None = None):
+def make_relevance_score(llm: BaseChatModel, enabled: bool | None = None):
     """Re-ranks retrieved chunks with the LLM and drops the weak ones.
 
     The motivation is real: cosine similarity cannot tell an on-topic non-answer from an

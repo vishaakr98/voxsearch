@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import mimetypes
@@ -31,7 +30,7 @@ from app.graphs.states import new_query_state
 from app.nodes.generation.self_check import citations
 from app.services.ingestion import IngestionError, ingest_book
 from app.services.job_service import JobRecord
-from app.services.llm_service import streaming_to
+from app.services.llm_service import llm_available
 from app.services.metadata_service import BookRecord
 
 logger = logging.getLogger(__name__)
@@ -81,7 +80,7 @@ def health(services: Deps) -> HealthResponse:
         status="ok",
         embedding_model=services.embedder.model_name,
         llm_model=services.settings.llm_model_in_use,
-        llm_available=services.llm.available(),
+        llm_available=llm_available(services.llm),
         transcription_model=services.settings.whisper_model,
         books=services.metadata.count_books(),
     )
@@ -424,61 +423,54 @@ async def ask_stream(services: Deps, request: AskRequest) -> StreamingResponse:
         session_id=request.session_id,
         user_email=request.user_email,
     )
-    events: "asyncio.Queue[tuple[str, object] | None]" = asyncio.Queue()
-
-    async def run() -> None:
-        loop = asyncio.get_running_loop()
-        started = time.perf_counter()
-        try:
-            # Tokens are produced inside the executor thread running the sync `generate` node,
-            # while this coroutine is suspended awaiting the next graph event. Handing them back
-            # through the loop is what keeps them interleaved: the callback is queued the moment
-            # the token exists, ahead of the node-completion callback that follows it, so a token
-            # can never overtake the `stage` event of the node that produced it.
-            def emit(kind: str, text: str) -> None:
-                loop.call_soon_threadsafe(events.put_nowait, (kind, text))
-
-            with streaming_to(emit):
-                final: dict = {}
-                async for mode, payload in services.graph.astream(
-                    state,
-                    stream_mode=["updates", "values"],
-                    config=graph_config(request, streamed=True),
-                ):
-                    # `values` carries fully-reduced state after each superstep. Reading `final`
-                    # from it rather than merging `updates` payloads is the whole fix: a merge
-                    # assigns, so the reducer channels (`errors`, `requery_history`) came out
-                    # last-writer-wins and this endpoint disagreed with /qa/ask about what went
-                    # wrong.
-                    if mode == "values":
-                        final = payload
-                    else:
-                        for node in payload:
-                            events.put_nowait(("stage", node))
-            events.put_nowait(
-                ("done", build_ask_response(final, time.perf_counter() - started).model_dump())
-            )
-        except KeyError:
-            events.put_nowait(("error", f"no index for book {request.book_id!r}"))
-        except Exception as error:  # noqa: BLE001 - the stream must always terminate
-            logger.exception("streaming ask failed for %s", request.book_id)
-            events.put_nowait(("error", f"{type(error).__name__}: {error}"))
-        finally:
-            events.put_nowait(None)
+    def event(kind: str, payload) -> str:
+        return f"event: {kind}\ndata: {json.dumps(payload)}\n\n"
 
     async def body():
-        producer = asyncio.create_task(run())
+        started = time.perf_counter()
+        final: dict = {}
+        generation = None
         try:
-            while True:
-                item = await events.get()
-                if item is None:
-                    return
-                kind, payload = item
-                yield f"event: {kind}\ndata: {json.dumps(payload)}\n\n"
-        finally:
-            # Reached on a client disconnect as well as a clean finish, where the graph would
-            # otherwise keep answering a question nobody is listening to.
-            producer.cancel()
+            async for mode, payload in services.graph.astream(
+                state,
+                stream_mode=["updates", "messages", "values"],
+                config=graph_config(request, streamed=True),
+            ):
+                if mode == "values":
+                    # Fully-reduced state after each superstep. Reading `final` from here rather
+                    # than merging `updates` payloads is the reducer fix: a merge assigns, so
+                    # `errors` and `requery_history` came out last-writer-wins and this endpoint
+                    # disagreed with /qa/ask about what went wrong.
+                    final = payload
+                elif mode == "updates":
+                    for node in payload:
+                        yield event("stage", node)
+                else:
+                    chunk, meta = payload
+                    # Every chat-model call in the graph streams, not just this one — without this
+                    # filter the self-check's grounding audit would stream its JSON to the browser
+                    # as if it were the answer. The ContextVar sink got this for free by only ever
+                    # being consulted by the completion path.
+                    if meta.get("langgraph_node") != "generate":
+                        continue
+                    # A rejected answer is regenerated, and the reader must see it replaced rather
+                    # than appended to. `langgraph_step` increments on the bump_retry -> generate
+                    # loop, so the boundary is exact rather than guessed at.
+                    step = meta.get("langgraph_step")
+                    if step != generation:
+                        generation = step
+                        yield event("start", "")
+                    # `.text` rather than `.content`: content may be a string or a list of blocks
+                    # depending on an env-var-driven output version, and the trailing chunk of a
+                    # completion carries none of either.
+                    if chunk.text:
+                        yield event("token", chunk.text)
+            yield event("done", build_ask_response(final, time.perf_counter() - started).model_dump())
+        except KeyError:
+            yield event("error", f"no index for book {request.book_id!r}")
+        except Exception as error:  # noqa: BLE001 - the stream must always terminate
+            logger.exception("streaming ask failed for %s", request.book_id)
+            yield event("error", f"{type(error).__name__}: {error}")
 
     return StreamingResponse(
         body(),

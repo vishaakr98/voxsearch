@@ -1,26 +1,40 @@
 """The OpenAI provider, exercised without a network or an API key.
 
-Follows the convention in test_llm_service.py: build the real object, then replace its private
-client with a hand-written fake that records what it was asked. No mocking library, so the fake's
-shape documents the wire contract the production code depends on.
+Build the real `ChatOpenAI`, then inject a hand-written fake in place of the SDK client it would
+have constructed. No mocking library, so the fake's shape documents the wire contract the
+production code depends on — and injecting at the SDK level rather than stubbing `ChatOpenAI` is
+what keeps the *payload* observable, which is where the strict schema, the judging model and the
+temperature policy actually live.
 """
 
 import json
+from types import SimpleNamespace
 
 import pytest
+from langchain_openai import ChatOpenAI
+from openai.lib._pydantic import to_strict_json_schema
+from openai.types.chat import ChatCompletion, ChatCompletionMessage
+from openai.types.chat.chat_completion import Choice
 
+import app.services.llm_service as llm_module
 from app.nodes.generation.self_check import GroundingReport
 from app.nodes.retrieval.query_analysis import QueryClassification
 from app.nodes.retrieval.relevance_score import RelevanceVerdicts
 from app.nodes.retrieval.requery import RewrittenQuery
-from app.services.llm_service import strict_json_schema
+from app.services.llm_service import (
+    UnavailableChatModel,
+    complete_or_empty,
+    llm_available,
+    strict_json_schema,
+    structured_or_none,
+)
 
 # --------------------------------------------------------------------- strict schema transform
 
 
 def test_input_schema_is_not_mutated():
     """model_json_schema() results can be cached and shared, so rewriting one in place would
-    corrupt every later call — including the Ollama path, which needs the original."""
+    corrupt every later call — including Pydantic's own validation, which needs the original."""
     original = RelevanceVerdicts.model_json_schema()
     before = json.dumps(original, sort_keys=True)
     strict_json_schema(original)
@@ -144,148 +158,128 @@ def test_all_four_real_schemas_satisfy_strict_mode(model):
     check(strict_json_schema(model.model_json_schema()))
 
 
-# --------------------------------------------------------------------- the client
 
-from types import SimpleNamespace
 
-from app.services.llm_service import OpenAILLM, streaming_to
+# --------------------------------------------------------------------- the provider
+
+# The fake stands in for the OpenAI SDK client, not for ChatOpenAI. That is deliberate: it is the
+# only level at which the *wire payload* is observable, and the payload is what carries the strict
+# schema, the judging model and the temperature policy — three things a refactor could quietly
+# change while every higher-level assertion still passed.
+#
+# langchain-openai reaches the SDK by two different paths, and both are stubbed here because the
+# split is itself part of the contract: a structured call goes through
+# `root_client.chat.completions.with_raw_response.parse`, a plain completion through
+# `client.with_raw_response.create`.
 
 
 class Status(Exception):
     """An error carrying an HTTP status, which is all the provider branches on.
 
     Deliberately not an SDK exception class: matching on `status_code` keeps openai's exception
-    hierarchy out of this module's contract, and lets this test file run without the package.
+    hierarchy out of this module's contract.
     """
 
-    def __init__(self, status_code: int) -> None:
-        super().__init__(f"HTTP {status_code}")
+    def __init__(self, status_code: int, message: str = "") -> None:
+        super().__init__(message or f"HTTP {status_code}")
         self.status_code = status_code
 
 
-def reply(content="", refusal=None, finish_reason="stop", usage=None):
-    message = SimpleNamespace(content=content, refusal=refusal)
-    choice = SimpleNamespace(message=message, finish_reason=finish_reason)
-    return SimpleNamespace(choices=[choice], usage=usage)
+def rejects_temperature() -> Status:
+    """The exact 400 a model raises when it accepts only its default temperature."""
+    return Status(400, "Unsupported value: 'temperature' does not support 0.0 with this model")
 
 
-def delta(content):
-    return SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=content))], usage=None)
-
-
-def usage_chunk(prompt_tokens=10, completion_tokens=3):
-    """The real shape of OpenAI's final streamed chunk: counts, and no choices at all."""
-    return SimpleNamespace(
-        choices=[],
-        usage=SimpleNamespace(prompt_tokens=prompt_tokens, completion_tokens=completion_tokens),
+def reply(content="", refusal=None, finish_reason="stop"):
+    """A real `ChatCompletion`, so the stub cannot drift from the shape langchain unpacks."""
+    message = ChatCompletionMessage(role="assistant", content=content, refusal=refusal)
+    choice = Choice(finish_reason=finish_reason, index=0, message=message, logprobs=None)
+    return ChatCompletion(
+        id="fake", choices=[choice], created=0, model="fake", object="chat.completion"
     )
+
+
+class _Raw:
+    """The `with_raw_response` envelope: langchain calls `.parse()` to unwrap it."""
+
+    def __init__(self, completion):
+        self._completion = completion
+
+    def parse(self):
+        return self._completion
+
+    @property
+    def headers(self):
+        return {}
+
+
+class _WithRaw:
+    def __init__(self, outer):
+        self._outer = outer
+
+    def parse(self, **payload):
+        return self._outer._respond(payload)
+
+    def create(self, **payload):
+        return self._outer._respond(payload)
 
 
 class FakeOpenAI:
-    """Mirrors the nested call path the production code uses: client.chat.completions.create()."""
+    """Records every payload and returns scripted completions."""
 
-    def __init__(self, replies=None, chunks=None, error=None):
+    def __init__(self, replies=None, error=None, errors=None):
         self.calls: list[dict] = []
-        self.retrieved: list[str] = []
         self._replies = list(replies or [])
-        self._chunks = list(chunks or [])
+        self._errors = list(errors or [])
         self._error = error
+        self.with_raw_response = _WithRaw(self)
         self.chat = SimpleNamespace(completions=self)
-        self.models = self
 
-    def create(self, **kwargs):
-        self.calls.append(kwargs)
+    def _respond(self, payload):
+        self.calls.append(payload)
+        if self._errors:
+            raise self._errors.pop(0)
         if self._error is not None:
             raise self._error
-        if kwargs.get("stream"):
-            return iter(self._chunks)
-        return self._replies.pop(0) if self._replies else reply("")
-
-    def retrieve(self, model):
-        self.retrieved.append(model)
-        if self._error is not None:
-            raise self._error
-        return SimpleNamespace(id=model)
-
-    def with_options(self, **kwargs):
-        self.options = kwargs
-        return self
+        return _Raw(self._replies.pop(0) if self._replies else reply(""))
 
 
-def build(**kwargs):
-    client = FakeOpenAI(**kwargs)
-    return OpenAILLM(client=client, api_key="sk-test"), client
+def build(replies=None, error=None, errors=None, temperature=0.0, model="gpt-4o"):
+    client = FakeOpenAI(replies=replies, error=error, errors=errors)
+    chat = ChatOpenAI(
+        model=model,
+        api_key="sk-test",
+        client=client,
+        root_client=client,
+        temperature=temperature,
+    )
+    return chat, client
 
 
-def test_available_needs_no_network_call():
-    """/health is polled every second by the readiness probe and twice per Streamlit rerun; a
-    billable round trip per poll would answer a question a hosted API cannot usefully answer."""
-    llm, client = build()
-    assert llm.available() is True
-    assert client.calls == []
-    assert client.retrieved == []
+@pytest.fixture(autouse=True)
+def forget_learned_temperatures():
+    """The learned-rejection set is module state, so one test's discovery must not leak."""
+    llm_module._NO_TEMPERATURE.clear()
+    yield
+    llm_module._NO_TEMPERATURE.clear()
 
 
-def test_available_is_false_without_a_key():
-    llm = OpenAILLM(client=FakeOpenAI(), api_key="")
-    assert llm.available() is False
-
-
-def test_a_fatal_status_demotes_the_client_permanently():
-    """401/403/404 will not fix themselves inside a request, so the remaining stages of the same
-    question should stop paying for calls that cannot succeed."""
-    llm, _ = build(error=Status(401))
-    assert llm.available() is True
-
-    assert llm.complete("q") == ""
-    assert llm.available() is False
-    assert llm.structured("q", RewrittenQuery) is None
-
-
-def test_a_rate_limit_does_not_demote_the_client():
-    """429 is transient. Treating it as fatal would take the provider down for the whole process
-    because one question arrived during a burst."""
-    llm, _ = build(error=Status(429))
-    assert llm.complete("q") == ""
-    assert llm.available() is True
-
-
-def test_failures_never_raise():
-    llm, _ = build(error=RuntimeError("connection reset"))
-    assert llm.complete("q") == ""
-    assert llm.structured("q", RewrittenQuery) is None
-
-
-def test_warm_verifies_the_model_and_swallows_failures():
-    """Services.warm() calls this unguarded, so it must not raise. Its value is turning a wrong key
-    or a mistyped model id into one startup warning instead of five failing stages per question."""
-    llm, client = build()
-    llm.warm()
-    assert client.retrieved == [llm.model]
-    assert client.options["max_retries"] == 0
-
-    broken, _ = build(error=Status(404))
-    broken.warm()
-    assert broken.available() is False
+# ----------------------------------------------------------------- what goes on the wire
 
 
 def test_the_answer_model_writes_and_the_judge_model_judges():
-    """The flagship/cheap split falls on the Protocol's own seam: complete() has one caller,
-    structured() has four."""
-    llm, client = build(
-        replies=[reply("An answer."), reply('{"query": "rewritten"}')]
-    )
-    llm.complete("write something")
-    llm.structured("rewrite this", RewrittenQuery)
+    """Prose gets the stronger model; labelling a chunk and copying a sentence do not need it."""
+    llm, client = build(replies=[reply("An answer."), reply('{"query": "rewritten"}')])
+    complete_or_empty(llm, "write something")
+    structured_or_none(llm, RewrittenQuery, "rewrite this")
 
-    assert client.calls[0]["model"] == llm.model
-    assert client.calls[1]["model"] == llm.judge_model
-    assert llm.model != llm.judge_model
+    assert client.calls[0]["model"] == "gpt-4o"
+    assert client.calls[1]["model"] == "gpt-4o-mini"
 
 
 def test_structured_sends_a_strict_schema():
     llm, client = build(replies=[reply('{"claims": []}')])
-    llm.structured("audit", GroundingReport)
+    structured_or_none(llm, GroundingReport, "audit")
 
     sent = client.calls[0]["response_format"]["json_schema"]
     assert sent["strict"] is True
@@ -294,179 +288,130 @@ def test_structured_sends_a_strict_schema():
     assert "support" in sent["schema"]["$defs"]["ClaimCheck"]["required"]
 
 
-def test_a_refusal_is_not_retried():
-    """A refusal is a decision, not a parse failure. Sampling again pays twice for the same
-    answer."""
-    llm, client = build(replies=[reply(refusal="I cannot help with that.")])
-    assert llm.structured("q", RewrittenQuery) is None
+def test_the_schema_on_the_wire_is_our_rewrite_not_the_sdk_default():
+    """The one place langchain-openai does *not* replace something we hand-rolled.
+
+    Passing the Pydantic class instead would delegate the rewrite to the SDK's
+    `to_strict_json_schema`, which promotes defaulted fields to required exactly as we do but
+    leaves `minLength`, `pattern`, `minimum` and `minItems` in the schema — and strict mode rejects
+    those. None of today's four schemas carries one, so the two happen to agree; this asserts the
+    mechanism rather than the coincidence, because the first constrained field would otherwise be
+    rejected by the API with nothing here to catch it.
+    """
+    llm, client = build(replies=[reply('{"claims": []}')])
+    structured_or_none(llm, GroundingReport, "audit")
+
+    ours = strict_json_schema(GroundingReport.model_json_schema())
+    # langchain lifts the top-level `title` out to become the `name` beside the schema, which is
+    # exactly what the hand-rolled client did with `schema.__name__`.
+    assert client.calls[0]["response_format"]["json_schema"]["name"] == ours.pop("title")
+    sent = client.calls[0]["response_format"]["json_schema"]["schema"]
+    assert sent == ours
+
+    support = "$defs", "ClaimCheck", "properties", "support"
+    def dig(schema):
+        for key in support:
+            schema = schema[key]
+        return schema
+
+    assert "default" not in dig(sent), "our rewrite strips it"
+    assert "default" in dig(to_strict_json_schema(GroundingReport)), (
+        "the SDK's rewrite keeps it — which is why we do not delegate to it"
+    )
+
+
+def test_blocking_calls_send_only_what_is_expected():
+    """Instrumentation must not change the wire payload."""
+    llm, client = build(replies=[reply("ok")])
+    complete_or_empty(llm, "q", system="sys")
+    assert set(client.calls[0]) == {"model", "messages", "temperature", "stream"}
+    assert client.calls[0]["messages"][0]["role"] == "system"
+
+
+def test_the_system_and_user_prompts_stay_separate():
+    llm, client = build(replies=[reply("ok")])
+    complete_or_empty(llm, "the question", system="the instructions")
+    assert [(m["role"], m["content"]) for m in client.calls[0]["messages"]] == [
+        ("system", "the instructions"),
+        ("user", "the question"),
+    ]
+
+
+# ----------------------------------------------------------------- the retry ladder
+
+
+def test_a_schema_failure_is_resampled_at_a_higher_temperature():
+    """Defect #2, and the reason `with_retry` could not have fixed it.
+
+    The old client re-sent byte-identical messages at temperature 0.0, so the second attempt was a
+    deterministic replay of the first and could not succeed where it had failed — it only ever
+    doubled the bill. The assertion that matters is not that there were two calls but that they
+    were *different* calls.
+    """
+    llm, client = build(replies=[reply('{"wrong": "x"}'), reply('{"query": "second try"}')])
+    result = structured_or_none(llm, RewrittenQuery, "q")
+
+    assert result is not None and result.query == "second try"
+    assert len(client.calls) == 2
+    assert client.calls[0]["temperature"] == 0.0
+    assert client.calls[1]["temperature"] > 0.0
+
+
+def test_a_transport_failure_is_not_resampled():
+    llm, client = build(error=Status(503))
+    assert structured_or_none(llm, RewrittenQuery, "q") is None
     assert len(client.calls) == 1
 
 
-def test_invalid_json_is_retried_once():
-    llm, client = build(replies=[reply("not json"), reply("still not json")])
-    assert llm.structured("q", RewrittenQuery) is None
-    assert len(client.calls) == 2
-
-
-def test_a_second_attempt_can_succeed():
-    llm, client = build(replies=[reply("{oops"), reply('{"query": "second try"}')])
-    result = llm.structured("q", RewrittenQuery)
-    assert result is not None and result.query == "second try"
-    assert len(client.calls) == 2
+def test_a_refusal_is_not_retried():
+    llm, client = build(replies=[reply(refusal="I cannot help with that.")])
+    assert structured_or_none(llm, RewrittenQuery, "q") is None
+    assert len(client.calls) == 1
 
 
 def test_truncated_output_is_not_retried():
-    """Truncated JSON raises the same error as malformed JSON and so looks retryable, but a retry
-    hits the same limit."""
     llm, client = build(replies=[reply('{"query": "half', finish_reason="length")])
-    assert llm.structured("q", RewrittenQuery) is None
+    assert structured_or_none(llm, RewrittenQuery, "q") is None
     assert len(client.calls) == 1
 
 
-def test_streaming_matches_blocking_and_emits_tokens_in_order():
-    llm, _ = build(chunks=[delta("The keeper "), delta("served "), delta("thirty-one years.")])
-    seen = []
-    with streaming_to(lambda kind, text: seen.append((kind, text))):
-        streamed = llm.complete("q")
-
-    blocking, _client = build(replies=[reply("The keeper served thirty-one years.")])
-    assert streamed == blocking.complete("q") == "The keeper served thirty-one years."
-    assert [t for k, t in seen if k == "token"] == ["The keeper ", "served ", "thirty-one years."]
-    assert [k for k, _ in seen].count("start") == 1
+def test_failures_never_raise():
+    llm, _ = build(error=Status(401))
+    assert structured_or_none(llm, RewrittenQuery, "q") is None
+    assert complete_or_empty(llm, "q") == ""
 
 
-def test_the_final_usage_chunk_has_no_choices_and_must_not_crash():
-    """Regression. With include_usage the last chunk carries the counts and an *empty* choices
-    list, so indexing it unconditionally raises IndexError on the final chunk of every streamed
-    answer — and never on the blocking path, where it cannot be observed."""
-    llm, _ = build(chunks=[delta("hello "), delta("world"), usage_chunk()])
-    seen = []
-    with streaming_to(lambda kind, text: seen.append((kind, text))):
-        assert llm.complete("q") == "hello world"
-    assert [t for k, t in seen if k == "token"] == ["hello ", "world"]
-
-
-def test_streamed_calls_ask_for_usage():
-    llm, client = build(chunks=[delta("x"), usage_chunk()])
-    with streaming_to(lambda kind, text: None):
-        llm.complete("q")
-    assert client.calls[0]["stream_options"] == {"include_usage": True}
-    assert client.calls[0]["stream"] is True
-
-
-def test_a_stream_that_breaks_midway_keeps_what_arrived():
-    def broken():
-        yield delta("partial ")
-        raise RuntimeError("connection reset")
-
-    llm, client = build()
-    client._chunks = broken()
-    with streaming_to(lambda kind, text: None):
-        assert llm.complete("q") == "partial"
-
-
-def test_temperature_can_be_omitted_for_models_that_reject_it():
-    from app.config import Settings
-
-    import app.services.llm_service as module
-
-    original = module.get_settings
-    module.get_settings = lambda: Settings(_env_file=None, openai_send_temperature=False)
-    try:
-        llm, client = build(replies=[reply("ok")])
-        llm.complete("q")
-        assert "temperature" not in client.calls[0]
-    finally:
-        module.get_settings = original
-
-
-class RejectsTemperature(FakeOpenAI):
-    """Reproduces gpt-5-mini: a 400 for any call carrying an explicit temperature.
-
-    Written as a behaving fake rather than a one-shot error so the production retry is exercised
-    for real — a client that raised once and then accepted anything would pass even if the retry
-    still sent the temperature.
-    """
-
-    def create(self, **kwargs):
-        if "temperature" in kwargs:
-            self.calls.append(kwargs)
-            raise Status400("Unsupported value: 'temperature' does not support 0.0 with this model")
-        return super().create(**kwargs)
-
-
-class Status400(Exception):
-    def __init__(self, message: str) -> None:
-        super().__init__(message)
-        self.status_code = 400
+# ----------------------------------------------------------------- temperature policy
 
 
 def test_a_model_rejecting_temperature_is_retried_without_it():
-    """The 400 arrives before any generation, so the retry is free — and without it every answer
-    from such a model would come back empty. Found live: gpt-5-mini only accepts its default."""
-    client = RejectsTemperature(replies=[reply("ok")])
-    llm = OpenAILLM(client=client, api_key="sk-test")
-
-    assert llm.complete("q") == "ok"
-    assert "temperature" in client.calls[0], "the first attempt still tries it"
+    llm, client = build(errors=[rejects_temperature()], replies=[reply("ok")])
+    assert complete_or_empty(llm, "q") == "ok"
+    assert len(client.calls) == 2
+    assert client.calls[0]["temperature"] == 0.0
     assert "temperature" not in client.calls[1]
 
 
 def test_the_rejection_is_learned_once_not_paid_for_every_call():
-    client = RejectsTemperature(replies=[reply("one"), reply("two")])
-    llm = OpenAILLM(client=client, api_key="sk-test")
-
-    llm.complete("q")
-    llm.complete("q")
-    assert len(client.calls) == 3, "one rejected attempt, then two clean calls"
-
-
-def test_only_the_refusing_model_loses_its_temperature():
-    """The judging stages are pinned to 0 for determinism, which the evaluation sweep depends on.
-    A global flag would have unpinned them just because the answer model objected."""
-
-    class OnlyAnswerModelRefuses(FakeOpenAI):
-        def create(self, **kwargs):
-            if "temperature" in kwargs and kwargs["model"] == "picky":
-                self.calls.append(kwargs)
-                raise Status400("temperature is not supported with this model")
-            return super().create(**kwargs)
-
-    client = OnlyAnswerModelRefuses(replies=[reply("ok"), reply('{"query": "x"}')])
-    llm = OpenAILLM(model="picky", judge_model="agreeable", client=client, api_key="sk-test")
-
-    llm.complete("q")
-    llm.structured("q", RewrittenQuery)
-    assert "temperature" not in client.calls[1], "answer model learned the rejection"
-    assert client.calls[2]["temperature"] == 0.0, "judge model keeps it"
+    llm, client = build(errors=[rejects_temperature()], replies=[reply("one"), reply("two")])
+    complete_or_empty(llm, "q")
+    complete_or_empty(llm, "q")
+    # 400, retry, then a second question that already knows better: three calls, not four.
+    assert len(client.calls) == 3
+    assert "temperature" not in client.calls[2]
 
 
 def test_an_unrelated_400_is_not_retried():
-    """Otherwise every bad request would be sent twice, and the second failure would be reported."""
-    client = FakeOpenAI(error=Status400("messages: too many tokens"))
-    llm = OpenAILLM(client=client, api_key="sk-test")
-
-    assert llm.complete("q") == ""
+    llm, client = build(error=Status(400, "context length exceeded"))
+    assert complete_or_empty(llm, "q") == ""
     assert len(client.calls) == 1
 
 
-def test_a_streamed_answer_also_survives_a_temperature_rejection():
-    """The streaming path builds its request separately, so it needs its own guarantee."""
-    client = RejectsTemperature(chunks=[delta("hello "), delta("there"), usage_chunk()])
-    llm = OpenAILLM(client=client, api_key="sk-test")
-
-    seen: list[tuple[str, str]] = []
-    with streaming_to(lambda kind, text: seen.append((kind, text))):
-        assert llm.complete("q") == "hello there"
-    assert [kind for kind, _ in seen] == ["start", "token", "token"]
-
-
-def test_blocking_calls_send_only_what_is_expected():
-    """Mirror of the Ollama guarantee: instrumentation must not change the wire payload."""
-    llm, client = build(replies=[reply("ok")])
-    llm.complete("q", system="sys")
-    assert set(client.calls[0]) == {"model", "messages", "temperature"}
-    assert client.calls[0]["messages"][0]["role"] == "system"
+def test_the_temperature_can_be_switched_off_entirely():
+    """The blunt version, for someone who already knows the model will refuse."""
+    llm, client = build(temperature=None)
+    complete_or_empty(llm, "q")
+    assert "temperature" not in client.calls[0]
 
 
 # --------------------------------------------------------------------- provider selection
@@ -480,52 +425,60 @@ def dispatch(monkeypatch, **overrides):
     on the machine rather than the code.
     """
     from app.config import Settings
-    import app.services.llm_service as module
 
-    monkeypatch.setattr(module, "get_settings", lambda: Settings(_env_file=None, **overrides))
-    return type(module.get_llm()).__name__
+    monkeypatch.setattr(llm_module, "get_settings", lambda: Settings(_env_file=None, **overrides))
+    return type(llm_module.get_llm()).__name__
 
 
 def test_openai_is_selected_when_a_key_is_present(monkeypatch):
-    assert dispatch(monkeypatch, llm_provider="openai", openai_api_key="sk-x") == "OpenAILLM"
+    assert dispatch(monkeypatch, llm_provider="openai", openai_api_key="sk-x") == "ChatOpenAI"
 
 
 def test_openai_without_a_key_degrades_rather_than_raising(monkeypatch):
-    """A missing key is a configuration mistake, not a reason to fail every request. Nodes already
-    treat NullLLM as "no model" and return passages."""
-    assert dispatch(monkeypatch, llm_provider="openai", openai_api_key="") == "NullLLM"
+    """Boot must succeed without a key: a missing key is a degraded service, not a failed start.
+    Nodes already treat an unavailable model as "no model" and return passages."""
+    assert dispatch(monkeypatch, llm_provider="openai", openai_api_key="") == "UnavailableChatModel"
 
 
 def test_none_is_an_explicit_choice(monkeypatch):
     """What CI and this suite use. Says "no model" without having to unset a key that may be needed
     by something else on the same machine."""
-    assert dispatch(monkeypatch, llm_provider="none", openai_api_key="sk-x") == "NullLLM"
+    assert dispatch(monkeypatch, llm_provider="none", openai_api_key="sk-x") == "UnavailableChatModel"
 
 
-def test_ollama_is_still_selectable_and_still_probed(monkeypatch):
-    """The local provider is retained, not deleted — and unlike a hosted API, "is it running" is a
-    cheap and meaningful question, so it is still asked."""
-    got = dispatch(
-        monkeypatch, llm_provider="ollama", llm_host="http://127.0.0.1:1", llm_model="llama3"
-    )
-    assert got == "NullLLM"  # nothing is listening on that port
+def test_ollama_is_no_longer_a_provider():
+    """Rejected loudly at construction rather than quietly returning passages forever.
 
+    The local path is deleted, not retained. A stale `VOXSEARCH_LLM_PROVIDER=ollama` in someone's
+    .env must fail the boot with a readable error, not degrade every answer to excerpts.
+    """
+    from pydantic import ValidationError
 
-def test_a_key_alone_does_not_switch_provider(monkeypatch):
-    """The decision about what leaves the machine is made in config, not inferred from a secret
-    that may have been set for another project entirely — the same stance enable_tracing takes.
+    from app.config import Settings
 
-    Asserts only that OpenAI was *not* chosen: whether the Ollama branch yields OllamaLLM or
-    NullLLM depends on whether a local server happens to be running, which is not what this is
-    about."""
-    assert dispatch(monkeypatch, llm_provider="ollama", openai_api_key="sk-x") != "OpenAILLM"
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, llm_provider="ollama")
 
 
 def test_an_unknown_provider_is_rejected_at_construction():
-    """Loudly, at startup, rather than by quietly becoming NullLLM and returning passages forever."""
     from pydantic import ValidationError
 
     from app.config import Settings
 
     with pytest.raises(ValidationError):
         Settings(_env_file=None, llm_provider="gpt")
+
+
+# --------------------------------------------------------------------- the degraded model
+
+
+def test_the_unavailable_model_answers_nothing_without_raising():
+    model = UnavailableChatModel()
+    assert complete_or_empty(model, "q") == ""
+    assert structured_or_none(model, RewrittenQuery, "q") is None
+    assert llm_available(model) is False
+
+
+def test_a_real_model_reports_available():
+    llm, _ = build()
+    assert llm_available(llm) is True

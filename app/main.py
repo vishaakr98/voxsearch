@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from app.services.llm_service import llm_available
 from app.api.deps import Services
 from app.api.routes import router
 from app.config import Settings
@@ -46,20 +47,18 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         if orphaned:
             logger.warning("marked %d interrupted job(s) as failed", orphaned)
 
-        # Both models are lazy in a way that charges the first user rather than the boot: the
-        # embedder builds its compute graph on first encode, and Ollama loads weights on first
-        # chat. Paying both here moves the cost to where it is expected.
+        # The embedder builds its compute graph on first encode, charging the first user rather
+        # than the boot. Paying it here moves the cost to where it is expected. There is nothing
+        # to pre-load for a hosted model.
         services.warm()
 
-        llm_available = services.llm.available()
+        available = llm_available(services.llm)
         logger.info(
             "ready: embeddings=%s llm=%s/%s(%s) books=%d",
             services.embedder.model_name,
             services.settings.llm_provider,
-            # The model the configured provider would use, not settings.llm_model — which is
-            # Ollama's and would report llama3 while OpenAI answered every question.
             services.settings.llm_model_in_use or "-",
-            "available" if llm_available else "unavailable",
+            "available" if available else "unavailable",
             services.metadata.count_books(),
         )
         yield

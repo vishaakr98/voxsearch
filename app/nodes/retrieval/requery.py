@@ -2,10 +2,12 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
+from langchain_core.language_models import BaseChatModel
+
 from app.config import get_settings
 from app.graphs.states import QueryState
 from app.nodes.retrieval.query_analysis import DEFAULT_TOP_K
-from app.services.llm_service import LLM, structured_or_none
+from app.services.llm_service import structured_or_none
 
 SYSTEM_PROMPT = """You rewrite a search query that failed to retrieve useful passages from an
 audio transcript.
@@ -25,7 +27,7 @@ class RewrittenQuery(BaseModel):
     query: str = Field(description="the rewritten search query")
 
 
-def make_requery(llm: LLM):
+def make_requery(llm: BaseChatModel):
     """Rewrites the search query and widens retrieval, then loops back to search.
 
     Writes `search_query`, never `query`. The generator must answer the question the user

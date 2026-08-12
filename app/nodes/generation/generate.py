@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from app.graphs.states import QueryState
 from app.nodes.generation.context_assembly import header
-from app.services.llm_service import LLM
+from app.services.llm_service import complete_or_empty
 
 SYSTEM_PROMPT = """You answer questions about audio content using only the excerpts provided.
 
@@ -54,7 +54,7 @@ def fallback_answer(state: QueryState) -> str:
     return "\n\n".join([UNAVAILABLE_NOTICE, *lines])
 
 
-def make_generate(llm: LLM):
+def make_generate(llm):
     def generate(state: QueryState) -> dict:
         if not state.get("assembled_context"):
             return {
@@ -63,7 +63,7 @@ def make_generate(llm: LLM):
                 "errors": ["no context was assembled; returned excerpts instead"],
             }
 
-        answer = llm.complete(build_prompt(state), system=SYSTEM_PROMPT)
+        answer = complete_or_empty(llm, build_prompt(state), system=SYSTEM_PROMPT)
         if not answer:
             return {
                 "answer": fallback_answer(state),

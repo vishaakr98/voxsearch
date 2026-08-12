@@ -142,9 +142,9 @@ def test_ablation_report_states_both_benefit_and_cost(kessel_segments, dataset, 
 def test_reranking_that_drops_the_answer_lowers_hit_at_k(kessel_segments, dataset, embedder):
     """The ablation must be able to show harm, not just benefit — a filter that discards correct
     chunks has to score worse, or the measurement is worthless."""
-    from tests.conftest import ScriptedLLM, label_every_excerpt
+    from tests.conftest import RecordingFakeChat, label_every_excerpt
 
-    destructive = ScriptedLLM(handlers={"RelevanceVerdicts": label_every_excerpt("irrelevant")})
+    destructive = RecordingFakeChat(handlers={"RelevanceVerdicts": label_every_excerpt("irrelevant")})
     baseline = run_eval(kessel_segments, dataset, EvalConfig(chunk_size=64), embedder)
     treatment = run_eval(
         kessel_segments, dataset, EvalConfig(chunk_size=64, rerank=True), embedder, llm=destructive

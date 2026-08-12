@@ -10,7 +10,7 @@ from app.nodes.retrieval.faiss_search import hit_to_dict
 from app.nodes.retrieval.query_analysis import analyse_query, make_query_analysis
 from app.nodes.retrieval.relevance_score import make_relevance_score
 from app.services.faiss_service import build_index
-from app.services.llm_service import LLM
+from langchain_core.language_models import BaseChatModel
 from evaluation import metrics
 from evaluation.dataset import EvalDataset, EvalQuestion, count_relevant, is_relevant
 
@@ -143,7 +143,7 @@ def run_eval(
     dataset: EvalDataset,
     config: EvalConfig,
     embedder: Embedder,
-    llm: LLM | None = None,
+    llm: BaseChatModel | None = None,
 ) -> EvalResult:
     if config.rerank and llm is None:
         raise ValueError("config.rerank is set but no llm was supplied")

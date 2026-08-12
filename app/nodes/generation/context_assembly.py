@@ -70,12 +70,16 @@ def audio_reference(chunk: dict[str, Any]) -> dict[str, Any]:
 
 
 def make_context_assembly(count_tokens):
-    """count_tokens is injected because no exact Llama tokenizer is available locally.
+    """count_tokens is injected rather than fixed, and it is deliberately an over-estimate.
 
-    Ollama exposes no tokenize endpoint and Llama 3's tokenizer is gated on Hugging Face, so
-    the caller supplies an estimator. MiniLM's WordPiece (30k vocab) fragments English more
-    than Llama 3's BPE (128k vocab), so its count is a usable upper bound — trimming early is
-    safe, overflowing is not.
+    MiniLM's WordPiece (30k vocab) fragments English more than the answering model's BPE (~100k),
+    so its count is a usable upper bound — trimming early is safe, overflowing is not.
+
+    An exact count is now technically available: `tiktoken` arrives with langchain-openai. It is
+    deliberately not used. Switching the estimator changes what gets trimmed, which changes the
+    prompt, which voids every measured number in `evaluation/` — so it is a rebaseline with its own
+    ablation, not a tidy-up. The budget is also a spend cap, and erring high is the safe direction
+    for both correctness and cost.
     """
 
     def context_assembly(state: QueryState) -> dict:

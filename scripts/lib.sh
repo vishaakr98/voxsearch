@@ -15,8 +15,7 @@ PY="${VOXSEARCH_PY:-.venv/bin/python}"
 LOG_DIR="${VOXSEARCH_LOG_DIR:-logs}"
 DB="${VOXSEARCH_DATABASE_PATH:-data/voxsearch.db}"
 
-MANAGED="api frontend mlflow"   # ollama is deliberately not here: a shared service, and
-                                # currently not started at all — the provider is OpenAI
+MANAGED="api frontend mlflow"
 DEFAULT_START="api frontend"    # the pair that constitutes "the application"
 
 STOP_TIMEOUT="${STOP_TIMEOUT:-15}"    # seconds to wait after SIGTERM before SIGKILL
@@ -35,7 +34,7 @@ die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 port_of() {
   case "$1" in
-    api) echo 8001 ;; frontend) echo 8501 ;; mlflow) echo 5001 ;; ollama) echo 11434 ;;
+    api) echo 8001 ;; frontend) echo 8501 ;; mlflow) echo 5001 ;;
   esac
 }
 
@@ -45,14 +44,13 @@ port_of() {
 probe_of() {
   case "$1" in
     api) echo /health ;; frontend) echo /_stcore/health ;; mlflow) echo /health ;;
-    ollama) echo / ;;
   esac
 }
 
-# Seconds to allow one probe. The API gets far more than the rest because /health reports on
-# Ollama, which means a synchronous call out to it, and because transcription saturates the CPU
-# for hours at a time. Answering slowly under load is not the same as being dead, and treating
-# it as such is how a healthy API with an ingestion in flight gets replaced.
+# Seconds to allow one probe. The API gets far more than the rest because it loads the embedding
+# model before it binds, and because transcription saturates the CPU for hours at a time.
+# Answering slowly under load is not the same as being dead, and treating it as such is how a
+# healthy API with an ingestion in flight gets replaced.
 probe_timeout_of() {
   case "$1" in
     api) echo 20 ;; *) echo 3 ;;
@@ -82,12 +80,11 @@ url_of() {
     api) echo "http://localhost:8001/docs" ;;
     frontend) echo "http://localhost:8501" ;;
     mlflow) echo "http://localhost:5001" ;;
-    ollama) echo "http://localhost:11434" ;;
   esac
 }
 
 is_service() {
-  case "$1" in api|frontend|mlflow|ollama) return 0 ;; *) return 1 ;; esac
+  case "$1" in api|frontend|mlflow) return 0 ;; *) return 1 ;; esac
 }
 
 # ---------------------------------------------------------------- discovery
@@ -267,104 +264,13 @@ start_service() {
   esac
 }
 
-# ---------------------------------------------------------------- ollama
-#
-# Ollama is a shared, launchd-managed service holding gigabytes of weights, not an instance of
-# this project. Both scripts leave it alone unless asked, and go through brew when brew owns
-# it, so the change survives instead of being undone by launchd.
-
-ollama_brew_managed() { brew services list 2>/dev/null | grep -q '^ollama '; }
-
-# The one signal path that cannot use the cwd rule, since Ollama does not run from this project.
-# The command name stands in for it: without a check of some kind, holding port 11434 would be
-# enough to be killed, and that port is not reserved to Ollama.
-ollama_pids() {
-  local pid found=""
-  for pid in $(listeners 11434); do
-    case "$(ps -o comm= -p "$pid" 2>/dev/null)" in
-      *ollama*) found="$found $pid" ;;
-      *) warn "  ollama: pid $pid holds 11434 but is not ollama; leaving it alone" ;;
-    esac
-  done
-  printf '%s\n' $found
-}
-
-ollama_wait() {
-  [ "$wait_ready" -eq 1 ] || return 0
-  local deadline=$(( $(date +%s) + 60 ))
-  while [ "$(date +%s)" -lt "$deadline" ]; do
-    if serving ollama; then
-      say "  ollama: ready on 11434"
-      return 0
-    fi
-    sleep 1
-  done
-  warn "  ollama: no response within 60s"
-  return 1
-}
-
-ollama_start() {
-  if serving ollama; then
-    say "  ollama: already up on 11434"
-    return 0
-  fi
-  if ollama_brew_managed; then
-    say "  ollama: brew services start"
-    brew services start ollama >/dev/null
-  else
-    command -v ollama >/dev/null 2>&1 || { warn "  ollama: not installed (brew install ollama)"; return 1; }
-    say "  ollama: starting"
-    mkdir -p "$LOG_DIR"
-    nohup ollama serve >>"$LOG_DIR/ollama.log" 2>&1 &
-    disown 2>/dev/null || true
-  fi
-  ollama_wait
-}
-
-ollama_restart() {
-  local pids
-  pids="$(ollama_pids)"
-  if ollama_brew_managed; then
-    say "  ollama: brew services restart"
-    brew services restart ollama >/dev/null
-  else
-    command -v ollama >/dev/null 2>&1 || { warn "  ollama: not installed (brew install ollama)"; return 1; }
-    say "  ollama: restarting directly"
-    [ -n "$pids" ] && kill -TERM $pids 2>/dev/null
-    sleep 2
-    mkdir -p "$LOG_DIR"
-    nohup ollama serve >>"$LOG_DIR/ollama.log" 2>&1 &
-    disown 2>/dev/null || true
-  fi
-  ollama_wait
-}
-
-ollama_stop() {
-  local pids
-  pids="$(ollama_pids)"
-  if brew services list 2>/dev/null | grep -q '^ollama .*started'; then
-    say "  ollama: brew services stop"
-    brew services stop ollama >/dev/null
-  elif [ -n "$pids" ]; then
-    say "  ollama: stopping$(printf ' %s' $pids)"
-    kill -TERM $pids 2>/dev/null
-  else
-    say "  ollama: not running"
-  fi
-  return 0
-}
-
 # ---------------------------------------------------------------- status
 
 print_status() {
   local svc pids
   say "VoxSearch services in $ROOT"
-  for svc in $MANAGED ollama; do
+  for svc in $MANAGED; do
     pids="$(pids_for "$svc")"
-    if [ "$svc" = ollama ] && [ -z "$pids" ]; then
-      pids="$(listeners 11434)"                 # not project-owned, but worth reporting
-      [ -n "$pids" ] && pids="$pids (shared)"
-    fi
     if [ -n "$pids" ]; then
       printf '  %-9s up    port %-6s pid%s\n' "$svc" "$(port_of "$svc")" "$(printf ' %s' $pids)"
     else

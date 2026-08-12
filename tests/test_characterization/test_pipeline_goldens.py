@@ -445,3 +445,99 @@ def test_the_streamed_stages_are_unchanged(client):
     )
     stages = [json.loads(data) for kind, data in events if kind == "stage"]
     assert stages == GOLDEN_SSE_STAGES
+
+# ----------------------------------------------------------- native token streaming (Phase 3)
+#
+# These four exist because the ContextVar sink they replaced could not have needed them. The sink
+# was only ever consulted by the completion path, so "only the answer streams" was true by
+# construction. `stream_mode="messages"` streams *every* chat-model call in the graph, which makes
+# the same property something that has to be enforced and therefore tested.
+
+
+def test_no_token_carries_text_from_a_non_generate_model_call(client):
+    """The self-check audits the answer with its own model call. Its output must never reach the
+    browser as if it were the answer.
+
+    With `enable_self_check` on, `self_check` calls the model after `generate`. Without the
+    `langgraph_node == "generate"` filter its grounding JSON streams straight into the reader's
+    answer area — and it would look like the model had started talking about itself.
+    """
+    events = sse_events(
+        client.post("/qa/ask/stream", json={"query": "Who was the keeper?", "book_id": "kessel-point"})
+    )
+    streamed = "".join(json.loads(data) for kind, data in events if kind == "token")
+    done = json.loads(next(data for kind, data in events if kind == "done"))
+
+    assert streamed.strip() == done["answer"].strip(), (
+        "the token stream must reconstruct exactly the answer, with nothing else mixed in"
+    )
+    for leak in ("claims", "support", "verdicts", "query_type"):
+        assert leak not in streamed, f"a structured audit field leaked into the token stream: {leak}"
+
+
+def test_no_empty_token_events_are_emitted(client):
+    """A completion's trailing chunk carries no content. Forwarding it is a wasted event and, for a
+    consumer that treats any token event as "the model is still talking", a misleading one."""
+    events = sse_events(
+        client.post("/qa/ask/stream", json={"query": "Who was the keeper?", "book_id": "kessel-point"})
+    )
+    assert all(json.loads(data) for kind, data in events if kind == "token")
+
+
+def test_exactly_one_start_per_generation(client):
+    """`start` tells the reader to clear what it has, so one per generate attempt is the contract.
+
+    On the happy path that is exactly one. The regeneration case is covered by
+    test_a_regenerated_answer_starts_over below, which is the one that actually exercises the
+    `langgraph_step` boundary.
+    """
+    events = sse_events(
+        client.post("/qa/ask/stream", json={"query": "Who was the keeper?", "book_id": "kessel-point"})
+    )
+    assert [kind for kind, _ in events].count("start") == 1
+
+
+def test_a_regenerated_answer_starts_over_rather_than_appending(services):
+    """The behaviour the frontend depends on, pinned against the mechanism that now provides it.
+
+    A failed self-check routes back through `bump_retry` to `generate`, and the reader must see the
+    second attempt *replace* the first. The old sink emitted `start` explicitly at the top of every
+    completion; the replacement infers it from `langgraph_step` changing. Those are different
+    mechanisms with the same contract, so this asserts the contract.
+    """
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+    from tests.conftest import RecordingFakeChat, label_every_excerpt
+
+    # Cites a chapter it was never shown, so check_spoilers fails and the answer is regenerated.
+    services.llm = RecordingFakeChat(
+        completion="A wrong answer. [ch9 9:99]",
+        handlers={"RelevanceVerdicts": label_every_excerpt("answers")},
+    )
+    with TestClient(create_app(services=services)) as fresh:
+        events = sse_events(
+            fresh.post(
+                "/qa/ask/stream",
+                json={"query": "Who was the keeper?", "book_id": "kessel-point", "until_chapter": 1},
+            )
+        )
+
+    kinds = [kind for kind, _ in events]
+    generates = [json.loads(data) for kind, data in events if kind == "stage"].count("generate")
+
+    assert generates > 1, "the self-check should have rejected the answer and regenerated it"
+    assert kinds.count("start") == generates, (
+        "one start per generate attempt: fewer means the reader appends a retry to the answer it "
+        "was supposed to replace"
+    )
+    assert kinds[-1] == "done"
+
+
+def test_the_error_path_emits_error_and_then_terminates(client):
+    """A stream that stops without saying why leaves the reader watching a spinner for ever."""
+    events = sse_events(
+        client.post("/qa/ask/stream", json={"query": "anything", "book_id": "kessel-point"})
+    )
+    assert events, "the stream must always produce something"
+    assert events[-1][0] in {"done", "error"}

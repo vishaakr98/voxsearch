@@ -14,7 +14,9 @@ from app.nodes.retrieval.relevance_score import make_relevance_score
 from app.nodes.retrieval.requery import make_requery
 from app.nodes.retrieval.spoiler_filter import IndexProvider, make_spoiler_filter
 from app.services.faiss_service import assert_within_permitted_region
-from app.services.llm_service import LLM, NullLLM
+from langchain_core.language_models import BaseChatModel
+
+from app.services.llm_service import UnavailableChatModel
 
 NO_CONTENT_MESSAGE = (
     "Nothing in the part of this book you have listened to so far covers that. "
@@ -146,7 +148,7 @@ def no_content(state: QueryState) -> dict:
 def build_query_graph(
     embedder: Embedder,
     index_provider: IndexProvider,
-    llm: LLM | None = None,
+    llm: BaseChatModel | None = None,
     rerank: bool | None = None,
     self_check: bool | None = None,
     llm_analysis: bool | None = None,
@@ -157,9 +159,9 @@ def build_query_graph(
     serialisable for checkpointing and each node remains callable on its own in tests.
 
     Token counting for context assembly borrows the embedding tokenizer as a conservative
-    upper bound — see context_assembly for why an exact Llama count is not available.
+    upper bound — see context_assembly for why an exact count is not used.
     """
-    llm = llm or NullLLM()
+    llm = llm or UnavailableChatModel()
     count_tokens = lambda text: len(embedder.tokenizer.encode(text, add_special_tokens=False))
 
     graph = StateGraph(QueryState)

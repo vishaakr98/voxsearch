@@ -8,7 +8,9 @@ from typing import Iterable, Sequence
 
 from app.nodes.chunking.chunk import Segment
 from app.nodes.embedding.embed import Embedder
-from app.services.llm_service import LLM, get_llm
+from langchain_core.language_models import BaseChatModel
+
+from app.services.llm_service import get_llm, llm_available
 from evaluation.dataset import DATASET_DIR, EvalDataset, load_dataset, validate_dataset
 from evaluation.runner import EvalConfig, EvalResult, run_eval
 
@@ -27,7 +29,7 @@ def sweep(
     segments: Sequence[Segment],
     dataset: EvalDataset,
     configs: Iterable[EvalConfig],
-    llm: LLM | None = None,
+    llm: BaseChatModel | None = None,
 ) -> list[EvalResult]:
     """Runs one evaluation per config, reusing the embedder whenever the model is unchanged.
 
@@ -185,7 +187,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     llm = None
     if args.ablate_rerank or args.ablate_analysis:
         llm = get_llm()
-        if not llm.available():
+        if not llm_available(llm):
             print("no LLM reachable; cannot run an ablation")
             return 1
         if args.ablate_rerank:

@@ -11,17 +11,20 @@ it uses OpenAI. Three things send data off the machine:
   transcript excerpts to OpenAI, and every question costs money. This is the default because a
   local 8B model was measured as the weak link in two specific stages — see
   [Cost and privacy of the hosted provider](#cost-and-privacy-of-the-hosted-provider). Set
-  `VOXSEARCH_LLM_PROVIDER=ollama` for a fully local pipeline, or `none` to return retrieved
-  passages with no model at all.
+  `VOXSEARCH_LLM_PROVIDER=none` to return retrieved passages with no model at all.
 - **Model loading** contacts Hugging Face to revalidate its cache. Set
   `VOXSEARCH_OFFLINE_MODELS=true` once models are cached to load from disk only.
 - **Tracing**, if you turn it on. `VOXSEARCH_ENABLE_TRACING=true` sends prompts, answers and
   request metadata to LangSmith — and prompts contain transcript excerpts, so that is the
   listener's audio leaving the machine. Off by default; see [Tracing](#tracing).
 
-With `VOXSEARCH_LLM_PROVIDER=ollama` and `VOXSEARCH_OFFLINE_MODELS=true`, nothing leaves the
-machine and there is no per-query cost. That path is retained and selectable, but it is no longer
-what runs out of the box.
+**There is no longer a no-cloud option for answering.** The local provider has been removed
+rather than retained: maintaining two providers' worth of client, availability probing and test
+doubles for a path nobody ran was a cost paid on every change. Transcription, chunking, embedding
+and retrieval all still run entirely on this machine — only answer generation and the judging
+stages leave it. `VOXSEARCH_LLM_PROVIDER=none` gives you those local stages with retrieved
+passages instead of prose, which is what the test suite and CI use. The privacy discipline is now
+"the flag says what leaves", not "nothing leaves".
 
 **Work in progress.** The pipeline works end to end: upload audio in the browser, watch it
 transcribe, ask questions, and play back the passages an answer cites. The Docker setup is written
@@ -48,8 +51,8 @@ than earned.
 | Component | Tool | State |
 |---|---|---|
 | Orchestration | LangGraph (stateful graphs, conditional routing) | in use |
-| LLM | OpenAI (default) — one model for answers, a cheaper one for judging | in use |
-| LLM (local alternative) | Ollama — Llama 3 | retained, selectable, no longer exercised |
+| LLM | OpenAI via `langchain-openai` — one model for answers, a cheaper one for judging | in use |
+| LLM interface | LangChain `BaseChatModel`, strict structured output, native streaming | in use |
 | Embeddings | Sentence-Transformers (`all-MiniLM-L6-v2`, 384-dim) | in use |
 | Vector search | FAISS (`IndexFlatIP`, exact) | in use |
 | Transcription | Faster-Whisper (CTranslate2, int8 on CPU) | in use |
@@ -170,7 +173,7 @@ app/
       self_check.py               citation, spoiler, coverage, grounding checks
   services/
     faiss_service.py              index build, persistence, range-filtered search
-    llm_service.py                OpenAI and Ollama clients, strict-schema transform, NullLLM
+    llm_service.py                ChatOpenAI wiring, strict-schema transform, the fail-open seam
     metadata_service.py           SQLite books and chunks
     job_service.py                background job status
     ingestion.py                  audio -> indexed book
@@ -196,7 +199,7 @@ scripts/
   start.sh                        bring the stack up; idempotent
   stop.sh                         take it down
   restart.sh                      reload code into a running stack
-tests/                            305 tests, no language model required
+tests/                            426 tests, no language model required
 ```
 
 Not yet present: entity extraction, embedding quality gates, and cross-model transcription retry.
@@ -221,8 +224,6 @@ System dependencies:
 
 ```bash
 brew install ffmpeg        # required, audio decoding
-brew install ollama        # only for VOXSEARCH_LLM_PROVIDER=ollama
-ollama pull llama3
 ```
 
 Answering needs an `OPENAI_API_KEY` in `.env` — see [Configuration](#configuration). Without a
@@ -231,8 +232,7 @@ generated answer rather than failing, and the test suite runs unaffected either 
 `VOXSEARCH_LLM_PROVIDER=none` so it can never call out or spend anything).
 
 On Apple Silicon, run Whisper natively rather than in Docker — containers on macOS have no Metal
-access, so inference falls back to CPU. (This mattered more when Ollama ran locally; a hosted
-provider is unaffected.)
+access, so transcription falls back to CPU.
 
 ### Configuration
 
@@ -242,7 +242,7 @@ All settings are environment-overridable with the `VOXSEARCH_` prefix, or via a 
 The language model, at minimum:
 
 ```bash
-VOXSEARCH_LLM_PROVIDER=openai         # openai (default) | ollama | none
+VOXSEARCH_LLM_PROVIDER=openai         # openai (default) | none
 OPENAI_API_KEY=sk-...                 # not VOXSEARCH_-prefixed: the SDK's own name
 VOXSEARCH_OPENAI_MODEL=gpt-4o         # writes answers
 VOXSEARCH_OPENAI_JUDGE_MODEL=gpt-4o-mini   # the four judging stages
@@ -297,7 +297,9 @@ cap. It is left at 8192 deliberately: raising it to a large context window would
 send an order of magnitude more paid tokens, and would invalidate every measurement in this README,
 all of which were taken at 8192.
 
-If cost or privacy is the deciding factor, `VOXSEARCH_LLM_PROVIDER=ollama` restores a fully local
+If cost or privacy is the deciding factor, `VOXSEARCH_LLM_PROVIDER=none` returns retrieved
+passages instead of prose and makes no outbound call at all. Restoring a local generator would mean
+re-adding a provider, which git history has the shape of; it is not a config flag any more.
 pipeline and `none` returns retrieved passages with no model at all.
 
 Batched decoding takes its clip timestamps from the VAD filter and refuses audio longer than
@@ -331,20 +333,10 @@ non-interactive shell refuses rather than deciding on its own. This applies to `
 which replaces an API that fails its health probe — and a probe can time out on an API that is
 merely busy transcribing.
 
-Ollama is **no longer started by these scripts at all**, since the default provider is hosted and
-keeping an 8B model resident is the load this avoids. Both call sites are commented out rather than
-deleted, so restoring it is uncommenting two lines in `scripts/start.sh`. To stop one that is
-already running — and stop launchd bringing it back:
-
-```bash
-scripts/stop.sh --with-ollama     # stop it now
-brew services stop ollama         # and keep it stopped across reboots
-```
-
-It was already outside the managed set: it is a shared, launchd-managed daemon holding
-gigabytes of weights, not an instance of this project. It is touched only when named or when
-`--with-ollama` is given, goes through `brew services` where brew owns it, and is signalled only
-after its command name is confirmed — holding port 11434 is not on its own enough to be killed.
+The managed set is `api frontend mlflow`. If you ran an earlier version of this project, it also
+knew how to start and stop a local Ollama daemon; that is gone along with the provider. A daemon
+left over from then is not touched by these scripts and can be stopped with
+`brew services stop ollama`.
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -514,9 +506,8 @@ the query is served regardless — verified by pointing it at a closed port.
 docker compose up -d
 ```
 
-Brings up the API (8001), the interface (8501), and MLflow (5001) — the Ollama service is commented
-out, and the API's dependency on it with it. `OPENAI_API_KEY` is passed through from the host
-rather than written into the file. Models are cached
+Brings up the API (8001), the interface (8501), and MLflow (5001). `OPENAI_API_KEY` is passed
+through from the host rather than written into the file. Models are cached
 in a named volume so rebuilding after a code change does not re-download them, and torch is
 installed from the CPU-only index, which keeps roughly 2 GB of unusable CUDA libraries out of the
 image.
@@ -686,7 +677,7 @@ them.
 .venv/bin/python -m pytest tests/ -q
 ```
 
-284 tests, about eleven seconds, **no language model required**. Tests run against
+426 tests, about fifteen seconds, **no language model required**. Tests run against
 `data/fixtures/kessel_point.json`, a synthetic three-chapter transcript with known timestamps, so
 chunk boundaries, chapter isolation, and timestamp mapping can be asserted exactly without audio.
 

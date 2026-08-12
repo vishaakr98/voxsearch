@@ -2,12 +2,15 @@ faiss-cpu==1.14.3
 fastapi==0.141.1
 faster-whisper==1.2.1
 langgraph==1.2.10
-# Already arrives under langgraph via langchain-core; pinned because app/services/tracing.py
-# imports it directly, and a dependency you rely on should not be one you happen to have.
+# Arrived under langgraph before; pinned because the app now imports it directly — BaseChatModel,
+# the message types and the Runnable primitives — and a dependency you rely on should not be one
+# you happen to have. Same reasoning as langsmith below.
+langchain-core==1.5.3
+# The sole provider package. Brings tiktoken. openai is kept pinned beside it because
+# langchain-openai reaches the SDK's own types and strict-schema helpers.
+langchain-openai==1.4.3
 langsmith==0.10.15
 numpy==2.5.1
-# Both providers are retained. ollama is the local path; openai is the default.
-ollama==0.6.2
 openai==2.53.0
 pydantic==2.13.4
 pydantic-settings==2.14.2

@@ -1,11 +1,11 @@
 from app.graphs.states import new_query_state
 from app.nodes.retrieval.requery import RewrittenQuery, make_requery
-from app.services.llm_service import NullLLM
-from tests.conftest import ScriptedLLM
+from app.services.llm_service import UnavailableChatModel
+from tests.conftest import RecordingFakeChat
 
 
 def rewriter(text):
-    return ScriptedLLM(handlers={"RewrittenQuery": RewrittenQuery(query=text)})
+    return RecordingFakeChat(handlers={"RewrittenQuery": RewrittenQuery(query=text)})
 
 
 def base_state():
@@ -51,7 +51,7 @@ def test_second_rewrite_builds_on_the_previous_search_query():
 def test_falls_back_to_the_previous_query_when_rewriting_is_unavailable():
     """Still worth retrying: top_k is wider, so the same query may surface more."""
     state = base_state()
-    update = make_requery(NullLLM())(state)
+    update = make_requery(UnavailableChatModel())(state)
     assert update["search_query"] == "what happened to the Marianne?"
     assert update["top_k"] == 8
     assert update["errors"]

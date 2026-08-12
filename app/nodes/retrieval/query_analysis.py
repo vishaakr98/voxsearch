@@ -5,9 +5,11 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from langchain_core.language_models import BaseChatModel
+
 from app.config import get_settings
 from app.graphs.states import QueryState
-from app.services.llm_service import LLM, structured_or_none
+from app.services.llm_service import structured_or_none
 
 FACTUAL = "factual"
 ANALYTICAL = "analytical"
@@ -91,9 +93,9 @@ def classify_scope(query: str, query_type: str) -> str:
 def analyse_query(state: QueryState) -> dict:
     """Heuristic stand-in for the LLM analysis node.
 
-    Deliberately rule-based for now: it makes the graph runnable without Ollama, and the
+    Deliberately rule-based for now: it makes the graph runnable with no model at all, and the
     rules are cheap to compare against the LLM later — if the LLM does not beat regexes on
-    a labelled set, it is 400ms per query buying nothing.
+    a labelled set, it is a paid call per query buying nothing.
     """
     query = state["query"]
     query_type = classify_type(query)
@@ -138,7 +140,7 @@ class QueryClassification(BaseModel):
     query_scope: Literal["narrow", "broad"]
 
 
-def make_query_analysis(llm: LLM | None = None, enabled: bool | None = None):
+def make_query_analysis(llm: BaseChatModel | None = None, enabled: bool | None = None):
     """Classifies the query, by LLM if enabled and available, otherwise by rules.
 
     The rule-based classifier scores 0.92 on the eval set at zero latency, so the LLM version is

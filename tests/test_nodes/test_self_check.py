@@ -13,8 +13,8 @@ from app.nodes.generation.self_check import (
     looks_like_refusal,
     make_self_check,
 )
-from app.services.llm_service import NullLLM
-from tests.conftest import ScriptedLLM
+from app.services.llm_service import UnavailableChatModel
+from tests.conftest import RecordingFakeChat
 
 
 def chunk(chapter, start, text):
@@ -34,7 +34,7 @@ def grounding(*pairs):
     report = GroundingReport(
         claims=[ClaimCheck(claim=claim, support=support) for claim, support in pairs]
     )
-    return ScriptedLLM(handlers={"GroundingReport": report})
+    return RecordingFakeChat(handlers={"GroundingReport": report})
 
 
 CONTEXT = "[ch1 0:12] The keeper's name was Elias Thorn, and he had served the light for thirty-one years."
@@ -163,7 +163,7 @@ def test_grounding_rejects_a_claim_with_no_quote():
 
 def test_grounding_is_silent_when_the_model_is_absent():
     """Fail open: an unavailable auditor must not condemn every answer."""
-    unsupported, examined = check_grounding(NullLLM(), "anything", CONTEXT)
+    unsupported, examined = check_grounding(UnavailableChatModel(), "anything", CONTEXT)
     assert unsupported == []
     assert examined == 0
 

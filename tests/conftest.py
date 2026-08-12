@@ -2,6 +2,11 @@ import json
 from pathlib import Path
 
 import pytest
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, SystemMessage
+from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
+from langchain_core.runnables import RunnableLambda
+from pydantic import Field
 from transformers import AutoTokenizer
 
 from app.nodes.chunking.chunk import Chunker, Segment
@@ -30,12 +35,31 @@ def never_call_anyone_from_the_test_suite():
     override the file for every test without any of them having to know. Note `get_settings()` is
     lru_cached, so this covers everything constructed after first test setup — which has always
     been true of the tracing half.
+
+    The LangSmith key is cleared and the SDK's own answer asserted, rather than trusted. Since the
+    migration this matters more, not less: langchain-core builds a run tree around *every* model
+    call and every graph node, so a stray `LANGSMITH_TRACING` now leaks whole prompts on every
+    question instead of the handful of spans the old hand-rolled client emitted.
     """
     import os
 
     os.environ["VOXSEARCH_ENABLE_TRACING"] = "false"
     os.environ["VOXSEARCH_LLM_PROVIDER"] = "none"
-    os.environ.pop("OPENAI_API_KEY", None)
+    for name in (
+        "OPENAI_API_KEY",
+        "LANGSMITH_API_KEY",
+        "LANGCHAIN_API_KEY",
+        "LANGSMITH_TRACING",
+        "LANGCHAIN_TRACING_V2",
+        "LANGSMITH_TRACING_V2",
+    ):
+        os.environ.pop(name, None)
+
+    from langsmith.utils import tracing_is_enabled
+
+    assert tracing_is_enabled() is False, (
+        "the SDK still thinks tracing is on; something in the environment would upload prompts"
+    )
     yield
 
 
@@ -96,46 +120,104 @@ def index_provider(kessel_index):
     return provide
 
 
-class ScriptedLLM:
+class RecordingFakeChat(BaseChatModel):
     """Stand-in for a real model: returns canned output and records what it was asked.
 
-    Lets every LLM node be tested deterministically and without a 4.7 GB download, which
-    keeps the suite fast and runnable in CI. `handlers` maps a schema name to either a value
-    or a callable receiving the prompt, so one instance can serve several LLM nodes.
+    A custom `BaseChatModel` rather than one of LangChain's fakes, because
+    `GenericFakeChatModel.with_structured_output` and `FakeListChatModel.with_structured_output`
+    both raise `NotImplementedError` — they guard on `type(self).bind_tools is
+    BaseChatModel.bind_tools` — and structured output is four of this pipeline's five model calls.
+
+    `handlers` maps a schema name to either a value or a callable receiving the rendered prompt, so
+    one instance serves every stage of a single graph run. An unscripted schema returns None, which
+    the nodes treat as "model unavailable" — a missing handler therefore shows up as a degraded
+    pipeline rather than as an obvious failure.
     """
 
-    def __init__(self, completion: str = "A canned answer. [ch1 0:12]", handlers=None):
-        self.completion = completion
-        self.handlers = handlers or {}
-        self.prompts: list[str] = []
-        self.systems: list[str] = []
-        self.schemas: list[str] = []
+    completion: str = "A canned answer. [ch1 0:12]"
+    handlers: dict = Field(default_factory=dict)
+    calls: list[dict] = Field(default_factory=list)
 
-    def available(self) -> bool:
-        return True
+    @property
+    def _llm_type(self) -> str:
+        return "recording-fake"
 
-    def complete(self, prompt: str, system: str = "") -> str:
-        self.prompts.append(prompt)
-        self.systems.append(system)
-        # Honours the token sink the way OllamaLLM does, so tests of the streaming endpoint
-        # exercise the real path rather than a version of it that never emits anything.
-        from app.services.llm_service import _token_sink
+    def model_copy(self, **kwargs):
+        """One recorder, however it is reconfigured.
 
-        sink = _token_sink.get()
-        if sink is not None:
-            sink("start", "")
-            for word in self.completion.split(" "):
-                sink("token", word + " ")
-        return self.completion
+        `structured_or_none` re-points the model at the judging model and, on a resample, at a
+        higher temperature — both via `model_copy`. A real copy would send the judging stages'
+        recordings to an object the test never sees, so every `scripted_llm.prompts` assertion
+        would silently observe only the completion. This double has no model name or temperature
+        worth varying, so returning itself is both correct and what makes it observable.
+        """
+        return self
 
-    def structured(self, prompt: str, schema, system: str = ""):
-        self.prompts.append(prompt)
-        self.systems.append(system)
-        self.schemas.append(schema.__name__)
-        handler = self.handlers.get(schema.__name__)
-        if handler is None:
-            return None
-        return handler(prompt) if callable(handler) else handler
+    def _record(self, messages, schema: str | None = None) -> str:
+        system = next((m.text for m in messages if isinstance(m, SystemMessage)), "")
+        prompt = next((m.text for m in messages if isinstance(m, HumanMessage)), "")
+        self.calls.append({"prompt": prompt, "system": system, "schema": schema})
+        return prompt
+
+    # Back-compat views over `calls`. ~30 assertions across nine files read these, and retiring
+    # them is a separate commit from changing what the double is.
+    @property
+    def prompts(self) -> list[str]:
+        return [call["prompt"] for call in self.calls]
+
+    @property
+    def systems(self) -> list[str]:
+        return [call["system"] for call in self.calls]
+
+    @property
+    def schemas(self) -> list[str]:
+        return [call["schema"] for call in self.calls if call["schema"]]
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
+        self._record(messages)
+        return ChatResult(
+            generations=[ChatGeneration(message=AIMessage(content=self.completion))]
+        )
+
+    def _stream(self, messages, stop=None, run_manager=None, **kwargs):
+        """Word-by-word, so `stream_mode="messages"` has real tokens to forward.
+
+        Must yield `ChatGenerationChunk` wrapping an `AIMessageChunk`; a bare `AIMessage` fails
+        pydantic validation. `on_llm_new_token` is what LangGraph's messages mode actually listens
+        to — without the call the stream is silently empty and every token assertion fails on a
+        change that looks unrelated.
+        """
+        self._record(messages)
+        for word in self.completion.split(" "):
+            chunk = ChatGenerationChunk(message=AIMessageChunk(content=word + " "))
+            if run_manager is not None:
+                run_manager.on_llm_new_token(chunk.text, chunk=chunk)
+            yield chunk
+
+    def with_structured_output(self, schema, **kwargs):
+        """Dispatches on the schema name so one instance serves all four schemas in one run.
+
+        The name is read from a dict rather than a class because `structured_or_none` sends the
+        `strict_json_schema` rewrite, not the Pydantic model — that rewrite is what keeps
+        constraint keywords off the wire, and it carries the model's name in `title`.
+
+        Returns the `include_raw=True` envelope the seam expects, with `parsed` as a plain dict:
+        LangChain does not validate a dict schema, and having the double hand back an
+        already-validated object would hide the seam's own `model_validate` step.
+        """
+        name = schema.get("title") if isinstance(schema, dict) else schema.__name__
+
+        def respond(messages):
+            prompt = self._record(messages, schema=name)
+            handler = self.handlers.get(name)
+            value = handler(prompt) if callable(handler) else handler
+            return {
+                "raw": AIMessage(content=""),
+                "parsed": None if value is None else value.model_dump(),
+                "parsing_error": None,
+            }
+
+        return RunnableLambda(respond)
 
 
 def label_every_excerpt(label: str):
@@ -182,7 +264,7 @@ def scripted_llm():
     nodes correctly treat as "model unavailable" and record as an error — so a missing handler shows
     up as a degraded pipeline rather than as an obvious test failure.
     """
-    return ScriptedLLM(
+    return RecordingFakeChat(
         handlers={
             "RelevanceVerdicts": label_every_excerpt("answers"),
             "QueryClassification": classify_like_the_rules,

@@ -1,17 +1,14 @@
 """Tracing must be invisible until it is asked for.
 
 The `langsmith` SDK is importable in this project whether or not anyone wants it — it arrives
-under `langgraph` — and it switches itself on from the environment. These tests pin the two
-properties that follow: nothing is sent unless the flag says so, and nothing about a model call
-changes because someone is watching it.
+under `langgraph` — and it switches itself on from the environment. These tests pin the property that
+follows: nothing is sent unless the flag says so.
 """
 
 import pytest
 
 from app.config import Settings
 from app.services import tracing
-from app.services.llm_service import OllamaLLM, streaming_to
-from tests.test_services.test_llm_service import build
 
 
 TRACING_ENV = (
@@ -110,62 +107,15 @@ def test_hide_io_masks_payloads(monkeypatch):
     assert os.environ["LANGSMITH_HIDE_OUTPUTS"] == "true"
 
 
+
 def test_spans_are_inert_when_tracing_is_off():
+    """The ingestion spans still exist; the model-call spans do not.
+
+    `llm_span` and its `LLMCall`/usage/timing helpers were deleted with the hand-rolled client:
+    langchain-core traces every `BaseChatModel` call as `run_type="llm"` with `usage_metadata`
+    populated, so ~105 lines existed only because the old client was not a Runnable.
+    """
     with tracing.span("anything", detail=1):
         pass
-    with tracing.llm_span("generate", "llama3", [{"role": "user", "content": "hi"}]) as call:
-        call.record("some answer", None)
-
-
-def test_instrumentation_does_not_change_what_ollama_is_sent():
-    """test_llm_service asserts on the exact kwargs; tracing must stay out of them."""
-    llm, client = build(["one ", "two"])
-    llm.complete("q")
-    assert set(client.calls[0]) == {"model", "messages", "options", "keep_alive"}
-
-
-def test_instrumentation_does_not_change_the_answer():
-    llm, _ = build(["The keeper ", "served."])
-    blocking = llm.complete("q")
-
-    llm, _ = build(["The keeper ", "served."])
-    with streaming_to(lambda kind, text: None):
-        streamed = llm.complete("q")
-
-    assert streamed == blocking == "The keeper served."
-
-
-class Response:
-    """An Ollama ChatResponse as far as the token extraction is concerned."""
-
-    prompt_eval_count = 1200
-    eval_count = 80
-    total_duration = 5_000_000_000
-    load_duration = 1_000_000_000
-    prompt_eval_duration = 3_000_000_000
-    eval_duration = 1_000_000_000
-
-
-def test_token_counts_are_read_from_the_ollama_response():
-    """Ollama reports these and `complete` used to discard the whole response to keep the string."""
-    assert tracing._usage(Response()) == {
-        "input_tokens": 1200,
-        "output_tokens": 80,
-        "total_tokens": 1280,
-    }
-
-
-def test_a_response_without_counts_reports_none():
-    assert tracing._usage(object()) == {}
-
-
-def test_durations_separate_prefill_from_decode():
-    """The split that says where a slow answer went: 3s reading the prompt, 1s writing the answer."""
-    timings = tracing._timings(Response())
-    assert timings["prompt_eval_duration_s"] == 3.0
-    assert timings["eval_duration_s"] == 1.0
-    assert timings["load_duration_s"] == 1.0
-
-
-def test_recording_without_a_span_is_harmless():
-    tracing.LLMCall().record("text", Response())
+    assert not hasattr(tracing, "llm_span"), "llm_span belongs to langchain-core now"
+    assert not hasattr(tracing, "LLMCall")

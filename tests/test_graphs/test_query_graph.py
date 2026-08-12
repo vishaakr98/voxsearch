@@ -198,10 +198,10 @@ def test_requery_loop_runs_and_terminates(embedder, index_provider):
     """Everything judged irrelevant, so the loop exhausts its budget and gives up rather than
     spinning. The retry cap is what makes the backward edge safe."""
     from app.graphs.query_graph import build_query_graph
-    from tests.conftest import ScriptedLLM, label_every_excerpt
+    from tests.conftest import RecordingFakeChat, label_every_excerpt
     from app.nodes.retrieval.requery import RewrittenQuery
 
-    llm = ScriptedLLM(
+    llm = RecordingFakeChat(
         handlers={
             "RelevanceVerdicts": label_every_excerpt("irrelevant"),
             "RewrittenQuery": RewrittenQuery(query="broadened search terms"),
@@ -220,7 +220,7 @@ def test_requery_searches_the_rewrite_but_answers_the_original_question(embedder
     from app.graphs.query_graph import build_query_graph
     from app.nodes.retrieval.relevance_score import ChunkVerdict, RelevanceVerdicts
     from app.nodes.retrieval.requery import RewrittenQuery
-    from tests.conftest import ScriptedLLM
+    from tests.conftest import RecordingFakeChat
 
     calls = {"n": 0}
 
@@ -241,7 +241,7 @@ def test_requery_searches_the_rewrite_but_answers_the_original_question(embedder
             ]
         )
 
-    llm = ScriptedLLM(
+    llm = RecordingFakeChat(
         handlers={"RelevanceVerdicts": judge, "RewrittenQuery": RewrittenQuery(query="lamp keeper name")}
     )
     graph = build_query_graph(embedder, index_provider, llm=llm, rerank=True)

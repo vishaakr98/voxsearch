@@ -5,10 +5,12 @@ from typing import Any, Sequence
 
 from pydantic import BaseModel, Field
 
+from langchain_core.language_models import BaseChatModel
+
 from app.config import get_settings
 from app.graphs.states import QueryState
 from app.nodes.generation.context_assembly import header
-from app.services.llm_service import LLM, structured_or_none
+from app.services.llm_service import structured_or_none
 
 CITATION = re.compile(r"\[ch(\d+)\s+(\d+):(\d{2})\]")
 SENTENCE = re.compile(r"[^.!?]+[.!?]?")
@@ -147,7 +149,7 @@ def cited_context(answer: str, context_chunks: Sequence[dict[str, Any]], full: s
     return "\n\n".join(blocks) if blocks else full
 
 
-def check_grounding(llm: LLM, answer: str, context: str) -> tuple[list[str], int]:
+def check_grounding(llm: BaseChatModel, answer: str, context: str) -> tuple[list[str], int]:
     """Extractive grounding check: returns unsupported claims and the number examined.
 
     The model's job is to *locate* supporting text, not to rule on whether the answer is
@@ -170,7 +172,7 @@ def check_grounding(llm: LLM, answer: str, context: str) -> tuple[list[str], int
     return unsupported, len(report.claims)
 
 
-def make_self_check(llm: LLM, enabled: bool | None = None):
+def make_self_check(llm: BaseChatModel, enabled: bool | None = None):
     """Audits the generated answer. Three of four checks need no model at all.
 
     The spec routes all four checks through the LLM. Citation validity, spoiler compliance and

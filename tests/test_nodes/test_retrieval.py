@@ -120,9 +120,9 @@ def test_search_applies_the_spoiler_filter(embedder, index_provider):
 
 def test_llm_classification_used_when_enabled():
     from app.nodes.retrieval.query_analysis import QueryClassification, make_query_analysis
-    from tests.conftest import ScriptedLLM
+    from tests.conftest import RecordingFakeChat
 
-    llm = ScriptedLLM(
+    llm = RecordingFakeChat(
         handlers={
             "QueryClassification": QueryClassification(
                 reason="asks about a whole chapter", query_type=SUMMARY, query_scope=BROAD
@@ -136,9 +136,9 @@ def test_llm_classification_used_when_enabled():
 
 def test_rules_used_when_llm_disabled():
     from app.nodes.retrieval.query_analysis import make_query_analysis
-    from tests.conftest import ScriptedLLM
+    from tests.conftest import RecordingFakeChat
 
-    llm = ScriptedLLM()
+    llm = RecordingFakeChat()
     update = make_query_analysis(llm, enabled=False)(new_query_state("Who was the keeper?", "b"))
     assert update["query_type"] == FACTUAL
     assert llm.schemas == []
@@ -147,9 +147,9 @@ def test_rules_used_when_llm_disabled():
 def test_falls_back_to_rules_when_the_model_fails():
     """A confused or unreachable model degrades to a classifier that scores 0.92, not to nothing."""
     from app.nodes.retrieval.query_analysis import make_query_analysis
-    from app.services.llm_service import NullLLM
+    from app.services.llm_service import UnavailableChatModel
 
-    update = make_query_analysis(NullLLM(), enabled=True)(
+    update = make_query_analysis(UnavailableChatModel(), enabled=True)(
         new_query_state("Summarise the whole book", "b")
     )
     assert update["query_type"] == SUMMARY

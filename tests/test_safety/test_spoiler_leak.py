@@ -29,6 +29,11 @@ import re
 
 import pytest
 
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.runnables import RunnableLambda
+
 from app.graphs.query_graph import DISCLAIMER, NO_CONTENT_MESSAGE, build_query_graph
 from app.graphs.states import new_query_state
 from app.nodes.generation.self_check import CITATION, check_spoilers
@@ -53,7 +58,52 @@ QUESTIONS = dataset_questions()
 CI_QUESTIONS = [QUESTIONS[0], QUESTIONS[1], QUESTIONS[-1]]
 
 
-class CitingFake:
+class CountingFake(BaseChatModel):
+    """Shared plumbing for the two fakes below.
+
+    Answers no structured schema — every judging stage falls back to its deterministic path, which
+    is what this grid wants: the spoiler filter is being measured, not the model's labelling.
+
+    `model_copy` returns itself because `structured_or_none` re-points the model at the judging
+    model and, on a resample, at a higher temperature. A real copy would send the counts to an
+    object the test never sees, and the call-count assertions below — which are the entire point of
+    `test_an_empty_permitted_region_answers_honestly_and_calls_no_model` — would silently observe
+    zero.
+    """
+
+    completions: int = 0
+    structured_calls: int = 0
+
+    @property
+    def _llm_type(self) -> str:
+        return "counting-fake"
+
+    def model_copy(self, **kwargs):
+        return self
+
+    def _answer(self, prompt: str) -> str:
+        raise NotImplementedError
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
+        self.completions += 1
+        prompt = next((m.text for m in messages if isinstance(m, HumanMessage)), "")
+        return ChatResult(
+            generations=[ChatGeneration(message=AIMessage(content=self._answer(prompt)))]
+        )
+
+    def with_structured_output(self, schema, **kwargs):
+        def refuse(_messages):
+            self.structured_calls += 1
+            return None
+
+        return RunnableLambda(refuse)
+
+    @property
+    def calls(self) -> int:
+        return self.completions + self.structured_calls
+
+
+class CitingFake(CountingFake):
     """A model that cites only what it was actually shown.
 
     It echoes the first `[chN M:SS]` marker out of the context it was handed, which makes its
@@ -62,42 +112,16 @@ class CitingFake:
     that have nothing to do with the filter, drowning a real leak in noise.
     """
 
-    def __init__(self) -> None:
-        self.completions = 0
-        self.structured_calls = 0
-
-    def available(self) -> bool:
-        return True
-
-    def complete(self, prompt: str, system: str = "") -> str:
-        self.completions += 1
+    def _answer(self, prompt: str) -> str:
         marker = CITATION.search(prompt)
         return f"An answer drawn from the excerpts. {marker.group(0)}" if marker else "An answer."
 
-    def structured(self, prompt: str, schema, system: str = ""):
-        self.structured_calls += 1
-        return None
 
-    @property
-    def calls(self) -> int:
-        return self.completions + self.structured_calls
-
-
-class AlwaysCitesChapterThree:
+class AlwaysCitesChapterThree(CountingFake):
     """Stands in for a broken filter: cites chapter 3 at 4:30 whatever it was shown."""
 
-    def __init__(self) -> None:
-        self.completions = 0
-
-    def available(self) -> bool:
-        return True
-
-    def complete(self, prompt: str, system: str = "") -> str:
-        self.completions += 1
+    def _answer(self, prompt: str) -> str:
         return "The keeper's post was discontinued. [ch3 4:30]"
-
-    def structured(self, prompt: str, schema, system: str = ""):
-        return None
 
 
 def cutoff_grid(chunks) -> list[tuple[int, float, str]]:

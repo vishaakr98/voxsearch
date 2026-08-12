@@ -16,7 +16,7 @@ from app.nodes.generation.generate import (
     build_prompt,
     make_generate,
 )
-from app.services.llm_service import NullLLM
+from app.services.llm_service import UnavailableChatModel
 
 
 def chunk(chapter, start, text, end=None):
@@ -160,7 +160,7 @@ def test_generate_returns_the_model_answer(scripted_llm):
 
 
 def test_generate_falls_back_to_excerpts_when_the_model_is_absent():
-    node = make_generate(NullLLM())
+    node = make_generate(UnavailableChatModel())
     state = new_query_state("q", "b")
     state["assembled_context"] = "[ch1 0:12] Elias Thorn kept the light"
     state["context_chunks"] = [chunk(1, 12.1, "Elias Thorn kept the light")]
@@ -203,4 +203,4 @@ def test_generated_flag_distinguishes_real_answers_from_fallbacks(scripted_llm):
     state = new_query_state("q", "b")
     state["assembled_context"] = "[ch1 0:12] text"
     assert make_generate(scripted_llm)(state)["generated"] is True
-    assert make_generate(NullLLM())(state)["generated"] is False
+    assert make_generate(UnavailableChatModel())(state)["generated"] is False

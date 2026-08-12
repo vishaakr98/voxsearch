@@ -15,6 +15,7 @@ from app.nodes.transcription.transcribe import WhisperTranscriber
 from app.nodes.transcription.validate import QualityReport, assess
 from app.services import tracing
 from app.services.faiss_service import BookIndex, build_index, save_index
+from app.services import transcript_cache
 from app.services.metadata_service import MetadataStore
 
 logger = logging.getLogger(__name__)
@@ -47,6 +48,7 @@ def ingest_book(
     author: str = "",
     user_email: str = "",
     on_stage: StageCallback | None = None,
+    transcript_dir: Path | None = None,
 ) -> IngestionResult:
     """Audio files to a searchable, persisted book.
 
@@ -55,6 +57,10 @@ def ingest_book(
     It becomes a graph when the quality gate gains remediation branches.
     """
     report = on_stage or (lambda stage, detail: None)
+    # Passed in beside index_dir rather than read from the global settings, so a caller holding
+    # test-scoped settings writes its transcripts where it writes everything else. Reading the
+    # process-wide default here would have the suite caching into the repo's own data/.
+    transcript_dir = transcript_dir or get_settings().transcript_cache_dir
     paths = [Path(p) for p in audio_paths]
     if not paths:
         raise IngestionError("no audio files supplied")
@@ -73,7 +79,14 @@ def ingest_book(
         transcription_model=getattr(transcriber, "transcript_model", ""),
     ):
         with tracing.span("transcribe", files=len(paths)):
-            parts, transcription_warnings = _transcribe_all(paths, chapters, transcriber, report)
+            parts, transcription_warnings = _transcribe_all(
+                paths,
+                chapters,
+                transcriber,
+                report,
+                book_id=book_id,
+                cache_dir=transcript_dir,
+            )
         warnings.extend(transcription_warnings)
 
         report("validating", f"{len(warnings)} warning(s)")
@@ -142,6 +155,8 @@ def _transcribe_all(
     chapters: Sequence[int],
     transcriber: WhisperTranscriber,
     report: StageCallback,
+    book_id: str = "",
+    cache_dir: Path | None = None,
 ) -> tuple[list[BookPart], list[str]]:
     """Transcribes the files concurrently, returning parts in book order.
 
@@ -159,16 +174,36 @@ def _transcribe_all(
     runtime, so a single "transcribing" update leaves the caller unable to tell work from a hang.
     Under concurrency it counts completions rather than naming a position, since files no longer
     finish in the order they started.
+
+    Each transcript is cached to disk as it completes, keyed on the file's identity and the
+    decoding mode. Since one failed file still fails the whole job, and retrying means re-running
+    the ingestion, the cache is what turns that retry from two hours back into seconds — the
+    files that already succeeded are not decoded again. `cache_dir=None` disables it, which is
+    what the unit tests that construct parts by hand want.
     """
     workers = max(1, min(get_settings().whisper_parallel_files, len(paths)))
     results: dict[int, tuple[BookPart, list[str]]] = {}
     total_audio = 0.0
     started = perf_counter()
+    model = getattr(transcriber, "transcript_model", "")
+    cached = 0
 
-    def transcribe_one(index: int) -> tuple[BookPart, list[str]]:
+    def transcribe_one(index: int) -> tuple[BookPart, list[str], bool]:
         path, chapter_id = paths[index], chapters[index]
-        transcript = transcriber.transcribe(path)
-        return BookPart(path, transcript, chapter_id), _describe(path, assess(transcript))
+        transcript = None
+        if cache_dir is not None and model:
+            transcript = transcript_cache.load(cache_dir, book_id, path, model)
+
+        hit = transcript is not None
+        if not hit:
+            transcript = transcriber.transcribe(path)
+            if cache_dir is not None and model:
+                transcript_cache.store(cache_dir, book_id, path, model, transcript)
+
+        # The quality report is recomputed rather than cached: it is microseconds of arithmetic
+        # over segments we already have, and caching a *judgement* alongside the data it judges
+        # is how the two drift apart when the thresholds move.
+        return BookPart(path, transcript, chapter_id), _describe(path, assess(transcript)), hit
 
     report("transcribing", f"0 of {len(paths)} files done")
     logger.info("transcribing %d file(s), %d at a time", len(paths), workers)
@@ -178,27 +213,31 @@ def _transcribe_all(
         # Consumed in the submitting thread, so the counters and the reporting need no lock.
         for done, future in enumerate(as_completed(pending), start=1):
             index = pending[future]
-            part, problems = future.result()
+            part, problems, hit = future.result()
             results[index] = (part, problems)
+            cached += hit
 
             total_audio += part.transcript.duration
             elapsed = perf_counter() - started
             rate = total_audio / elapsed if elapsed else 0.0
             remaining = _estimate_remaining(done, len(paths), elapsed)
             logger.info(
-                "  done %d/%d (%s) — %.1f min audio at %.1fx realtime%s",
+                "  done %d/%d (%s) — %.1f min audio%s%s",
                 done,
                 len(paths),
                 paths[index].name,
                 part.transcript.duration / 60,
-                rate,
-                f", ~{remaining/60:.0f} min left" if remaining else "",
+                " from cache" if hit else f" at {rate:.1f}x realtime",
+                f", ~{remaining/60:.0f} min left" if remaining and not hit else "",
             )
             report(
                 "transcribing",
                 f"{done} of {len(paths)} files done"
                 + (f", ~{remaining/60:.0f} min left" if remaining else ""),
             )
+
+    if cached:
+        logger.info("  %d of %d file(s) came from the transcript cache", cached, len(paths))
 
     ordered = [results[index] for index in range(len(paths))]
     return [part for part, _ in ordered], [note for _, notes in ordered for note in notes]

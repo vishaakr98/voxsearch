@@ -193,6 +193,15 @@ class Settings(BaseSettings):
         return self.data_dir / "uploads"
 
     @property
+    def transcript_cache_dir(self) -> Path:
+        """Where decoded transcripts are kept so a failed ingestion does not re-decode.
+
+        Under data_dir rather than beside the uploads, because it is derived data: deleting it
+        costs time and nothing else, which is not true of anything in uploads/.
+        """
+        return self.data_dir / "transcripts"
+
+    @property
     def audio_suffixes(self) -> set[str]:
         return {s.strip().lower() for s in self.allowed_audio_suffixes.split(",") if s.strip()}
 

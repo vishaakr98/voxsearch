@@ -227,6 +227,7 @@ def run_ingestion(
             transcriber=services.transcriber_for(batch_size),
             metadata=services.metadata,
             index_dir=services.settings.faiss_store_dir,
+            transcript_dir=services.settings.transcript_cache_dir,
             author=author,
             user_email=user_email,
             on_stage=lambda stage, detail: services.jobs.advance(job_id, stage, detail),

@@ -14,6 +14,7 @@ learnings/
 VOXSEARCH_SPEC.md
 
 data/uploads/
+data/transcripts/
 data/transcriptions/
 data/validation/
 faiss_store/

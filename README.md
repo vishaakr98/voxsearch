@@ -18,6 +18,11 @@ it uses OpenAI. Three things send data off the machine:
   request metadata to LangSmith — and prompts contain transcript excerpts, so that is the
   listener's audio leaving the machine. Off by default; see [Tracing](#tracing).
 
+Nothing leaves the machine on the ingestion path, but one thing stays on it that is worth knowing
+about: decoded transcripts are cached under `data/transcripts/` indefinitely, in plain text. That
+is the full text of every recording you have ingested, sitting beside the audio. It is derived
+data — deleting the directory costs the next ingestion a re-decode and nothing else.
+
 **There is no longer a no-cloud option for answering.** The local provider has been removed
 rather than retained: maintaining two providers' worth of client, availability probing and test
 doubles for a path nobody ran was a cost paid on every change. Transcription, chunking, embedding
@@ -360,7 +365,7 @@ Interactive docs at `http://localhost:8001/docs`.
 |---|---|---|
 | GET | `/health` | Component status, including whether the language model is reachable |
 | POST | `/upload-audio` | Upload audio files; returns `202` with a `job_id` |
-| POST | `/process-audio/{book_id}` | Re-transcribe and re-index audio already uploaded |
+| POST | `/process-audio/{book_id}` | Re-chunk and re-index audio already uploaded (transcripts come from the cache) |
 | GET | `/jobs/{job_id}` | Ingestion status, stage, and progress |
 | GET | `/jobs/user/{email}` | A user's jobs |
 | GET | `/books` | Library, optionally filtered by `user_email` |

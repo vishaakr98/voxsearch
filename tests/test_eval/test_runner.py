@@ -153,3 +153,60 @@ def test_reranking_that_drops_the_answer_lowers_hit_at_k(kessel_segments, datase
     assert baseline.hit_at[5] > 0
     assert treatment.hit_at[5] == 0.0
     assert treatment.mrr < baseline.mrr
+
+
+# ---------------------------------------------------------------- the ablation verdict is a gate
+
+
+def _result(mrr: float, classifier: float, seconds: float = 1.0):
+    """A minimal EvalResult stand-in: format_ablation reads only these fields."""
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        config=SimpleNamespace(label=lambda: "stub"),
+        hit_at={1: 0.5, 3: 0.5, 5: 0.5},
+        mrr=mrr,
+        precision_at_5=0.5,
+        ndcg_at_5=0.5,
+        mean_seconds=seconds,
+        classifier_accuracy=classifier,
+    )
+
+
+def test_a_mixed_ablation_is_not_reported_as_an_improvement():
+    """The bug this replaces: the verdict was `mrr > baseline OR classifier > baseline`.
+
+    As prose that is defensible. As a go/no-go gate it is a rubber stamp — and it is a rubber
+    stamp for exactly the two ablations this harness exists to run, since reranking moves MRR and
+    LLM classification moves classifier accuracy, so each has a free pass on the other's number.
+    An arm where retrieval got worse must never read as "improved".
+    """
+    from evaluation.sweep import format_ablation
+
+    report = format_ablation(_result(mrr=0.80, classifier=0.90), _result(mrr=0.60, classifier=0.95))
+
+    assert "improved" not in report
+    assert "mixed" in report
+
+
+def test_a_clear_improvement_still_reads_as_improved():
+    from evaluation.sweep import format_ablation
+
+    report = format_ablation(_result(mrr=0.60, classifier=0.90), _result(mrr=0.85, classifier=0.92))
+    assert "improved" in report
+
+
+def test_a_clear_regression_reads_as_regressed():
+    from evaluation.sweep import format_ablation
+
+    report = format_ablation(_result(mrr=0.85, classifier=0.92), _result(mrr=0.60, classifier=0.90))
+    assert "regressed" in report
+
+
+def test_a_delta_smaller_than_two_questions_is_labelled_underpowered():
+    """With 12 questions one flip is 0.083. Publishing a mean delta below ~0.17 as a finding is
+    how an underpowered dataset produces confident nonsense."""
+    from evaluation.sweep import format_ablation
+
+    report = format_ablation(_result(mrr=0.750, classifier=0.90), _result(mrr=0.790, classifier=0.90))
+    assert "underpowered" in report

@@ -98,12 +98,36 @@ def format_ablation(baseline: EvalResult, treatment: EvalResult) -> str:
 
     row("classifier acc", baseline.classifier_accuracy, treatment.classifier_accuracy)
 
-    better = treatment.mrr > baseline.mrr or treatment.classifier_accuracy > baseline.classifier_accuracy
+    # Split rather than combined, and never `or`.
+    #
+    # This line used to read `mrr > baseline or classifier_accuracy > baseline`, which as a
+    # human-readable sentence is fine and as a go/no-go gate is a rubber stamp: an arm where
+    # retrieval got *worse* and classification happened to tick up reads as "improved". Both
+    # ablations this harness exists to run — reranking and LLM classification — are exactly the
+    # shape that would slip through, since each moves one of the two numbers.
+    #
+    # Reported separately so a mixed result has to be read as mixed, which is what it is.
+    retrieval = treatment.mrr - baseline.mrr
+    classification = treatment.classifier_accuracy - baseline.classifier_accuracy
     cost = treatment.mean_seconds - baseline.mean_seconds
+
+    if retrieval > 0 and classification >= 0:
+        verdict = "improved"
+    elif retrieval < 0 and classification <= 0:
+        verdict = "regressed"
+    elif retrieval == 0 and classification == 0:
+        verdict = "no change"
+    else:
+        verdict = "mixed — retrieval and classification disagree"
+
     lines.append(
-        f"\nverdict: {'improved' if better else 'did not improve'} on the measured metrics, "
+        f"\nverdict: {verdict} (MRR {retrieval:+.3f}, classifier {classification:+.3f}), "
         f"at {cost:+.1f}s per query"
     )
+    # n=12: one question flipping is 8.3 points of hit@k, and the 95% interval around an observed
+    # 0.75 is roughly [0.43, 0.95]. A mean delta smaller than two questions is not evidence.
+    if 0 < abs(retrieval) < 0.17:
+        lines.append("         underpowered: a delta this small is within noise at n=12")
     return "\n".join(lines)
 
 

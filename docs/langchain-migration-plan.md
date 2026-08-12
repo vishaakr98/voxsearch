@@ -19,33 +19,19 @@
 
 ## 0. Execution record (updated 2026-08-12)
 
-**Done:** Phases 0, 1, 2, 3, **4**, **5**, **8 (both steps)**, **9 step 5**, and **Phase 0.5's
-vocabulary half**. Suite at **498 tests, ~15s, no model call** (was 392). Branch
-`refactor/langchain-migration`, one commit per phase.
+**Done:** Phases **0, 0.5, 1, 2, 3, 4, 5, 8 (both steps)** and **9 step 5**. Suite at **523 tests,
+~14s, no model call** (was 392). Branch `refactor/langchain-migration`, one commit per phase.
 
 **All three defects from §1 are now fixed.** Defect #1 in Phase 1, #2 in Phase 2, and #3 in Phase 8
 step 2 — one failed file no longer discards the transcripts that succeeded, and a partial book is
 never indexed.
 
-**Not started:** Phase 0.5's *engineering* half (`content_type` / `progress_mode`, episodic
-timelines, `assert_retrieval_order` mode-awareness, and the `permitted_cutoff` three-way split into
-`permitted_selector` / `permitted_count` / `permits` backed by `IDSelectorOr`), Phase 6, Phase 7,
-the rest of Phase 9, Phase 10.
+**Not started:** Phase 6, Phase 7, the rest of Phase 9, Phase 10.
 
-The vocabulary half is complete and provable on its own: all Phase 0 goldens unchanged, all five
-prompts byte-identical, the live database migrated with its four recordings intact, and both
-compatibility surfaces (`/books` paths *and* the `book_id` request field) covered.
-
-**Next:** Phase 0.5 (the `book` → `content` rename). Everything written since Phase 0 is in the old
-vocabulary — `transcript_cache.py`, `langchain_adapters.py` and five prompt templates — so §10's
-warning about its cost growing with delay is now load-bearing. **And it is roughly twice the size
-this document states:** the real count is 909 occurrences over 741 lines in 59 files, not "444
-across 32". The likely cause is that the original measurement used a gitignore-respecting grep,
-which silently drops `learnings/` and `VOXSEARCH_SPEC.md`.
-
-**Still open:** defect #3 (`ingestion.py:216` still calls `future.result()`, so one failed file
-fails the job — Phase 8 step 1 made the retry cheap, only step 2 makes it resumable), and the two
-ablations, which bill a real account and have now been deferred three times.
+Phase 0.5 is complete: vocabulary, the SQLite migration with its down-migration, both API
+compatibility surfaces, `content_type`/`progress_mode`, episodic per-chapter timelines, mode-aware
+`assert_retrieval_order`, and the `permitted_cutoff` split into `permitted_selector` /
+`permitted_count` / `permits` over one `permitted_ranges` derivation backed by `IDSelectorOr`.
 
 ### Corrections earned by phases 4, 5 and 9-step-5
 
@@ -95,7 +81,19 @@ ablations, which bill a real account and have now been deferred three times.
     it as prose. And the migration must run *before* `executescript(SCHEMA)`: otherwise
     `CREATE TABLE IF NOT EXISTS content` builds an empty table beside the populated `books`, and
     the library reads as empty with nothing raising.
-22. **Phase 9 step 5's `sweep.py` bug is at `:101`, not `:99`** — and it is worse than "a rubber
+23. **Today's API cannot express the permitted *set* that motivates `IDSelectorOr`.** A single
+    `(until_chapter, until_time_seconds)` bound is always a prefix, even under `episodic` — the
+    substantive difference there is that the time bound is per-chapter rather than
+    content-absolute. The range machinery is still the right shape (it makes a set-based API a
+    change to one method rather than to every consumer, and the *predicate* is already correct),
+    but the multi-range path is exercised by tests that construct the set directly rather than by
+    any code path a user can reach today. Worth knowing before treating `IDSelectorOr` as covered
+    in production.
+24. **`ALTER TABLE ... ADD COLUMN` needs its own migration step.** `CREATE TABLE IF NOT EXISTS`
+    cannot add a column to a table that already exists, so a database migrated before
+    `content_type`/`progress_mode` landed would keep the old shape forever and every read would
+    raise. Split out as `add_progress_columns`, idempotent by `PRAGMA table_info`.
+25. **Phase 9 step 5's `sweep.py` bug is at `:101`, not `:99`** — and it is worse than "a rubber
     stamp" in general: under `or` it is a rubber stamp for *exactly the two ablations this harness
     exists to run*, since reranking moves MRR and classification moves classifier accuracy, so each
     gets a free pass on the other's number. Now four outcomes with both deltas shown, plus an

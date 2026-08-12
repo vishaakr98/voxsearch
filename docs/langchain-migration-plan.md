@@ -19,14 +19,22 @@
 
 ## 0. Execution record (updated 2026-08-12)
 
-**Done:** Phases 0, 1, 2, 3, **4**, **5**, **8 (both steps)**, and **9 step 5**. Suite at **489
-tests, ~15s, no model call** (was 392). Branch `refactor/langchain-migration`, one commit per phase.
+**Done:** Phases 0, 1, 2, 3, **4**, **5**, **8 (both steps)**, **9 step 5**, and **Phase 0.5's
+vocabulary half**. Suite at **498 tests, ~15s, no model call** (was 392). Branch
+`refactor/langchain-migration`, one commit per phase.
 
 **All three defects from §1 are now fixed.** Defect #1 in Phase 1, #2 in Phase 2, and #3 in Phase 8
 step 2 — one failed file no longer discards the transcripts that succeeded, and a partial book is
 never indexed.
 
-**Not started:** Phase 0.5, Phase 6, Phase 7, the rest of Phase 9, Phase 10.
+**Not started:** Phase 0.5's *engineering* half (`content_type` / `progress_mode`, episodic
+timelines, `assert_retrieval_order` mode-awareness, and the `permitted_cutoff` three-way split into
+`permitted_selector` / `permitted_count` / `permits` backed by `IDSelectorOr`), Phase 6, Phase 7,
+the rest of Phase 9, Phase 10.
+
+The vocabulary half is complete and provable on its own: all Phase 0 goldens unchanged, all five
+prompts byte-identical, the live database migrated with its four recordings intact, and both
+compatibility surfaces (`/books` paths *and* the `book_id` request field) covered.
 
 **Next:** Phase 0.5 (the `book` → `content` rename). Everything written since Phase 0 is in the old
 vocabulary — `transcript_cache.py`, `langchain_adapters.py` and five prompt templates — so §10's
@@ -74,7 +82,20 @@ ablations, which bill a real account and have now been deferred three times.
     just as happily when the fan-out has stopped being concurrent at all — which is the 1.44x
     regression wearing the cap's clothes. Assert equality. Measured here: observed peak tracks the
     cap exactly at 1, 2 and 4, with wall time scaling accordingly.
-18. **Phase 9 step 5's `sweep.py` bug is at `:101`, not `:99`** — and it is worse than "a rubber
+19. **Do not do the rename with `tokenize`.** `untokenize` reformats — it stripped indentation and
+    added trailing whitespace across all 66 files, making the diff unreviewable. Word-boundary regex
+    preserves formatting exactly, and `\bbook\b` already cannot match inside `audiobook`,
+    `bookkeeping` or `Textbook`, so the exclusion list the plan warns about is free.
+20. **The mechanical pass will edit a prompt and a user-facing regex, and only one of those is
+    caught by a test.** `query_analysis`'s system prompt gained five characters (the Phase 5 golden
+    caught it). `r"\bwhole (book|story)\b"` classifies broad questions from *what a listener
+    types* — renaming it to `content` would have silently stopped matching, visible only as a
+    top_k regression. Both reverted; the regex now accepts either word.
+21. **The SQL schema lives in a triple-quoted string**, so any prose-vs-code heuristic will treat
+    it as prose. And the migration must run *before* `executescript(SCHEMA)`: otherwise
+    `CREATE TABLE IF NOT EXISTS content` builds an empty table beside the populated `books`, and
+    the library reads as empty with nothing raising.
+22. **Phase 9 step 5's `sweep.py` bug is at `:101`, not `:99`** — and it is worse than "a rubber
     stamp" in general: under `or` it is a rubber stamp for *exactly the two ablations this harness
     exists to run*, since reranking moves MRR and classification moves classifier accuracy, so each
     gets a free pass on the other's number. Now four outcomes with both deltas shown, plus an

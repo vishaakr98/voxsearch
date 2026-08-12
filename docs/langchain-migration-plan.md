@@ -19,12 +19,49 @@
 
 ## 0. Execution record (updated 2026-08-12)
 
-**Done:** Phase 0, Phase 1, Phase 2, Phase 3, **Phase 8 step 1**. Suite at **440 tests, ~14s, no
-model call** (was 392). Branch `refactor/langchain-migration`, one commit per phase.
+**Done:** Phases 0, 1, 2, 3, **4**, **5**, **8 step 1**, and **9 step 5**. Suite at **480 tests,
+~15s, no model call** (was 392). Branch `refactor/langchain-migration`, one commit per phase.
 
-**Next:** Phase 0.5 (the `book` → `content` rename) has not started. Everything written since Phase 0
-is in the old vocabulary — including the new `transcript_cache` module — so §10's warning about its
-cost growing with delay is now load-bearing.
+**Not started:** Phase 0.5, Phase 6, Phase 7, Phase 8 step 2, the rest of Phase 9, Phase 10.
+
+**Next:** Phase 0.5 (the `book` → `content` rename). Everything written since Phase 0 is in the old
+vocabulary — `transcript_cache.py`, `langchain_adapters.py` and five prompt templates — so §10's
+warning about its cost growing with delay is now load-bearing. **And it is roughly twice the size
+this document states:** the real count is 909 occurrences over 741 lines in 59 files, not "444
+across 32". The likely cause is that the original measurement used a gitignore-respecting grep,
+which silently drops `learnings/` and `VOXSEARCH_SPEC.md`.
+
+**Still open:** defect #3 (`ingestion.py:216` still calls `future.result()`, so one failed file
+fails the job — Phase 8 step 1 made the retry cheap, only step 2 makes it resumable), and the two
+ablations, which bill a real account and have now been deferred three times.
+
+### Corrections earned by phases 4, 5 and 9-step-5
+
+10. **Phase 5 has five prompt sites, not four** — the document omits `requery.py`. And the hazard
+    it names is absent: **zero literal braces** in all five constants, and 0 of 611 stored chunks
+    contain one. The live exposure is the opposite direction — every *interpolated* value is user-
+    or model-controlled, and the nastiest is `check_feedback`, which `self_check.describe()`
+    assembles from model output and invented citation markers on the retry path. All are passed as
+    template variables and five tests pin it.
+11. **Phase 5 cannot deliver "prompts rendered as their own LangSmith runs".** That needs the
+    template inside the runnable chain (`PROMPT | model`), and the chain cannot be the call path
+    while the seam's contract is "never raise, return an empty string". It delivers inspectability
+    and `.partial()`; the code says so rather than implying otherwise.
+12. **Phase 4's `Embeddings` round-trip is lossless, and this was worth checking.** `embed_query`
+    is typed `-> list[float]`, forcing float32 → Python float → float32 on the query path. It is
+    bit-identical (`tobytes()` equal, asserted), because a float32 is exactly representable as a
+    float64 — but the whole Phase 4 gate rests on it, so it is a test rather than a comment. It
+    remains pure waste on the *indexing* path, so `ingestion.py` still calls `encode_chunks()`
+    directly.
+13. **Phase 4 needs no `Services.retriever_for` LRU.** That LRU exists to avoid re-reading FAISS
+    from disk; a retriever is a thin wrapper over an index the existing cache has already returned,
+    so caching it caches nothing and adds a second invalidation path.
+14. **Phase 9 step 5's `sweep.py` bug is at `:101`, not `:99`** — and it is worse than "a rubber
+    stamp" in general: under `or` it is a rubber stamp for *exactly the two ablations this harness
+    exists to run*, since reranking moves MRR and classification moves classifier accuracy, so each
+    gets a free pass on the other's number. Now four outcomes with both deltas shown, plus an
+    explicit `underpowered` label below 0.17 (two questions at n=12), which is §7's rule stated by
+    the report itself rather than left to the reader.
 
 **Still open, and worth keeping in view:** defect #3 (`ingestion.py:181` still calls
 `future.result()`, so one failed file fails the job) is *not* fixed. Phase 8 step 1 makes the retry

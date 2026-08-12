@@ -17,6 +17,80 @@
 
 ---
 
+## 0. Execution record (updated 2026-08-12)
+
+**Done:** Phase 0, Phase 1, Phase 2, Phase 3. Suite at **426 tests, ~15s, no model call** (was 392).
+Branch `refactor/langchain-migration`, one commit per phase.
+
+**Next:** Phase 0.5 (the `book` → `content` rename) has not started. Everything written since Phase 0
+is in the old vocabulary, so §10's warning about its cost growing with delay is now load-bearing.
+
+### Outstanding work this document asked for and did not get
+
+- **Phase 2 step 2's two ablations were not run.** They bill a real account.
+  `enable_reranking` and `enable_llm_query_analysis` are therefore still `True` on llama3-era
+  evidence that measured both as harmful-or-neutral. §4.2's first rule is still being violated, and
+  now knowingly. Run `python -m evaluation.sweep --chunk-sizes 64 --ablate-rerank` and
+  `--ablate-analysis` and record the result either way.
+- **§9's learnings-directory tension was settled:** the owner chose to keep `learnings/` gitignored
+  and keep writing the notes. Notes `17-structured-output.md` and `18-streaming.md` exist on disk and
+  are deliberately not committed. Note 16 is still Phase 4's.
+
+### Corrections earned by execution
+
+1. **V31 — `langchain-openai` does *not* replace `strict_json_schema`.** §8 asked for this to be
+   established rather than assumed; it now has been. `with_structured_output(PydanticClass)` passes
+   the class through to `openai.lib._pydantic.to_strict_json_schema`, which sets
+   `additionalProperties: false`, promotes every property to `required` — and strips only **`None`
+   defaults**. It leaves `minLength`, `maxLength`, `pattern`, `minimum`, `maximum`, `minItems`,
+   `maxItems` in place, all of which strict mode rejects. The four current schemas carry none of
+   them, so the two rewrites agree today and would keep agreeing until the first constrained field
+   400s in production. **Keep `strict_json_schema` and pass the rewritten dict.** Verified: the wire
+   shape is byte-equivalent to the old client's, with langchain lifting the schema's `title` out to
+   become `name` exactly as `schema.__name__` did.
+2. **V32 — a dict schema disables LangChain's validation.** With a dict rather than a class,
+   `with_structured_output` json-loads and returns whatever arrived: a reply that parses but violates
+   the schema comes back as `parsed={'wrong': 'x'}` with `parsing_error=None`. `structured_or_none`
+   must call `schema.model_validate` itself; that call is what makes a schema violation retryable.
+   This is the price of V31 and it is worth paying, but it is a trade rather than a free win.
+3. **V33 — truncated output is parsed leniently, so `finish_reason` is the only signal.**
+   `{"query": "half` (unterminated) comes back as `parsed={'query': 'half'}` with no error.
+   `include_raw=True` is therefore mandatory, not stylistic. A refusal likewise arrives as
+   `raw.additional_kwargs["refusal"]` with empty content, failing parsing for an incidental reason.
+4. **Phase 2 step 6's `with_fallbacks` snippet does not work as written.** `with_fallbacks` routes on
+   exception *type*, and with `include_raw=True` a parse failure is not an exception — so the
+   fallback never fires on the case it was added for. Drop `include_raw` and it fires on transport
+   failures and refusals too, both of which must stop after one call (Phase 0 step 3 pins exactly
+   that). Three of four stop conditions are not exception types. **Write the ladder out.** The
+   substance the plan wanted — attempt 2 is a genuinely different sample — is preserved via a new
+   `llm_resample_temperature` setting; `with_retry()` would still have been actively harmful.
+5. **Phase 1 step 4 was wrong to delete the `queue` import at that point.** Tokens are produced in
+   the executor thread running the sync `generate` node while the endpoint coroutine is suspended, so
+   with the sink still in place (step 6, correctly) they need somewhere to land. Deleting the queue
+   buffers every token until `generate` returns — and **no test catches it**, because the SSE golden
+   is collapsed to transitions and the collapsed shape is identical either way. Phase 1 used an
+   `asyncio.Queue` plus a producer task; Phase 3 then removed both, because messages mode delivers
+   tokens through `astream` itself. The endpoint is simpler after Phase 3 than before Phase 1.
+6. **V34 — `stream_mode="messages"` needs a test double that implements `_stream`.** LangGraph's
+   messages mode listens to `on_llm_new_token`, so a fake implementing only `_generate` produces a
+   silently empty token stream. `RecordingFakeChat` implements both and calls the run manager.
+7. **A test double must override `model_copy` to return itself.** `structured_or_none` re-points the
+   model at the judging model and, on a resample, at a higher temperature — both via `model_copy`. A
+   real copy sends every judging-stage recording to an object the test never sees, so
+   `scripted_llm.prompts` silently observes only the completion and ~30 assertions quietly stop
+   testing anything. This bites the `CountingFake` in `tests/test_safety/` the same way.
+8. **Phase 2's `grep -rin "ollama\|llama" app/ tests/ scripts/` gate cannot return nothing**, and
+   should not. `scripts/`, config and docs are clean, but §4.2 requires the *measurement*
+   attributions to survive — "measured on llama3 8B" is the caveat that stops those numbers being
+   read as current. Four such comments remain, plus one test asserting the provider is rejected.
+9. **The learned temperature rejection was nearly lost.** Phase 2 step 4 says "honour
+   `openai_send_temperature`", which reads as sufficient but is not: the flag needs a human to
+   already know, and without the learned retry a reasoning model degrades every question to passages
+   with only a log line. Reimplemented as `_settled` / `_retry_without_temperature` over a
+   module-level set.
+
+---
+
 ## 1. Context: why this migration
 
 VoxSearch is an audio RAG application over spoken-word content — audiobooks, podcasts, talks, lecture series: Faster-Whisper transcription → custom timestamp-aware chunker → FAISS `IndexFlatIP` → LangGraph query graph → OpenAI generation, producing answers with `[chN M:SS]` citations back to the source audio. FastAPI + Streamlit + SQLite. Baseline: **392 tests collected, all passing in ~14s, no LLM call or model download required.**

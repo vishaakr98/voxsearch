@@ -168,6 +168,17 @@ class Settings(BaseSettings):
     #
     # Enabling it sends prompts, completions and request metadata to LangChain's servers. Prompts
     # carry transcript excerpts, so that is the listener's audio in someone else's datacentre.
+    # Model-driven retrieval. Off until an ablation justifies it, following the same discipline
+    # every other LLM stage here ships under — and with a sharper reason: an agent multiplies calls
+    # per question against a paid API, so a retrieval gain bought at 4x spend is a finding, not a
+    # win. `no_tool_call_rate` is the number that should decide it.
+    enable_agentic_retrieval: bool = False
+    # The agent's search budget. `tools_condition` routes purely on whether the last message
+    # carries tool_calls and has no budget concept, so without this the only bound is wall clock
+    # and spend — recursion_limit defaults to 10007. Same shape as max_requeries, for the same
+    # reason: an exhausted loop must terminate by design rather than by exhaustion.
+    max_tool_calls: int = 4
+
     enable_tracing: bool = False
     tracing_project: str = "voxsearch"
     # Aliased so it is read as LANGSMITH_API_KEY rather than VOXSEARCH_LANGSMITH_API_KEY: that is

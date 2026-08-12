@@ -5,8 +5,9 @@ downstream guarantee — chapter ids, timestamps, the spoiler filter — is comp
 so it would be wrong silently and in a way no later check could catch. That asymmetry is why most
 of this file is about *refusing* to answer rather than about answering.
 
-`_transcribe_all` is exercised here with a fake transcriber rather than Whisper: the point is which
-files get decoded, and a real decode would make the suite take minutes.
+The cache is exercised directly here. Its behaviour *through* the ingestion pipeline — which files
+get decoded on a retry, and that a failure re-decodes only what failed — moved to
+`tests/test_graphs/test_ingestion_graph.py` when the fan-out replaced `_transcribe_all`.
 """
 
 import json
@@ -17,7 +18,6 @@ import pytest
 
 from app.nodes.transcription.transcribe import TranscribedSegment, Transcript
 from app.services import transcript_cache
-from app.services.ingestion import _transcribe_all
 
 
 def transcript(text: str = "the keeper trimmed the wick", duration: float = 12.0) -> Transcript:
@@ -149,79 +149,7 @@ def test_an_unwritable_cache_does_not_fail_the_ingestion(tmp_path, audio, monkey
     transcript_cache.store(tmp_path, "kessel", audio, "faster-whisper-base", transcript())
 
 
-# ------------------------------------------------------------------ through _transcribe_all
-
-
-def test_the_second_run_decodes_nothing(tmp_path):
-    """The headline win: re-running an ingestion does not re-transcribe.
-
-    This is what makes `/process-audio/{book_id}` do what its docstring claims — re-chunk and
-    re-embed without re-transcribing — and what turns a retry after a failed file from two hours
-    back into seconds.
-    """
-    paths = []
-    for n in (1, 2, 3):
-        path = tmp_path / f"ch{n:02d}.mp3"
-        path.write_bytes(f"audio {n}".encode())
-        paths.append(path)
-    cache = tmp_path / "cache"
-
-    first = FakeTranscriber()
-    _transcribe_all(paths, [1, 2, 3], first, lambda *a: None, book_id="kessel", cache_dir=cache)
-    assert sorted(first.decoded) == ["ch01.mp3", "ch02.mp3", "ch03.mp3"]
-
-    second = FakeTranscriber()
-    parts, _ = _transcribe_all(
-        paths, [1, 2, 3], second, lambda *a: None, book_id="kessel", cache_dir=cache
-    )
-
-    assert second.decoded == [], "every file should have come from the cache"
-    assert [part.chapter_id for part in parts] == [1, 2, 3]
-    assert parts[0].transcript.text == "decoded ch01.mp3", "and with the right transcript"
-
-
-def test_only_the_files_that_failed_are_decoded_again(tmp_path):
-    """The case the cache exists for: a job that dies partway.
-
-    One failed file still fails the whole ingestion — that is defect #3 and the ingestion graph is
-    what fixes it. But the retry is now cheap, because the files that already succeeded are on
-    disk. This is the resumability win without the graph.
-    """
-    paths = []
-    for n in (1, 2, 3):
-        path = tmp_path / f"ch{n:02d}.mp3"
-        path.write_bytes(f"audio {n}".encode())
-        paths.append(path)
-    cache = tmp_path / "cache"
-
-    class FailsOnTheLast(FakeTranscriber):
-        def transcribe(self, path: Path) -> Transcript:
-            if path.name == "ch03.mp3":
-                raise RuntimeError("decode failed")
-            return super().transcribe(path)
-
-    with pytest.raises(RuntimeError):
-        _transcribe_all(
-            paths, [1, 2, 3], FailsOnTheLast(), lambda *a: None,
-            book_id="kessel", cache_dir=cache,
-        )
-
-    retry = FakeTranscriber()
-    _transcribe_all(paths, [1, 2, 3], retry, lambda *a: None, book_id="kessel", cache_dir=cache)
-
-    assert retry.decoded == ["ch03.mp3"], (
-        "the retry must re-decode only the file that failed, not the two that succeeded"
-    )
-
-
-def test_the_cache_can_be_switched_off(tmp_path, audio):
-    """`cache_dir=None` leaves the old behaviour exactly as it was."""
-    cache_free = FakeTranscriber()
-    _transcribe_all([audio], [1], cache_free, lambda *a: None)
-    _transcribe_all([audio], [1], cache_free, lambda *a: None)
-
-    assert cache_free.decoded == ["ch01.mp3", "ch01.mp3"]
-    assert not (tmp_path / "cache").exists()
+# --------------------------------------------------------------- through the ingestion graph
 
 
 def test_ingest_book_caches_where_it_is_told(tmp_path, embedder):

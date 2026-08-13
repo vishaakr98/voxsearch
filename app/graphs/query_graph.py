@@ -7,6 +7,7 @@ from app.models.embeddings import Embedder
 from app.nodes.generation.context_assembly import make_context_assembly
 from app.nodes.generation.generate import make_generate
 from app.nodes.generation.self_check import make_self_check
+from app.nodes.generation.terminal import bump_retry, disclaim, no_content
 from app.nodes.retrieval.faiss_search import make_faiss_search
 from app.nodes.retrieval.query_analysis import make_query_analysis
 from app.nodes.retrieval.relevance_score import make_relevance_score
@@ -17,42 +18,6 @@ from app.graphs.routing import (
     ACCEPT, DISCLAIM, EMPTY, ENOUGH, FOUND, GIVE_UP, REGENERATE, REQUERY,
     route_on_answer, route_on_context, route_on_retrieval,
 )
-
-NO_CONTENT_MESSAGE = (
-    "Nothing in the part of this book you have listened to so far covers that. "
-    "The answer may appear later on."
-)
-
-DISCLAIMER = (
-    "Note: this answer could not be fully verified against the recording. "
-    "Treat the details as uncertain and check the cited passages."
-)
-
-
-def bump_retry(state: QueryState) -> dict:
-    return {"retry_count": state.get("retry_count", 0) + 1}
-
-
-def disclaim(state: QueryState) -> dict:
-    """Ships the best available answer, flagged.
-
-    Refusing outright after two failed attempts would discard a partly-correct answer; asserting
-    it unqualified would misrepresent its reliability.
-    """
-    return {
-        "answer": f"{state.get('answer', '')}\n\n{DISCLAIMER}",
-        "errors": ["answer failed self-check after retries; returned with a disclaimer"],
-    }
-
-
-def no_content(state: QueryState) -> dict:
-    """Terminal branch for a question the permitted region cannot answer.
-
-    The message is fixed rather than generated: with no chunks there is nothing to ground a
-    generated answer in, and inventing one is precisely the failure the pipeline exists to
-    avoid.
-    """
-    return {"answer": NO_CONTENT_MESSAGE, "audio_references": []}
 
 
 def build_query_graph(

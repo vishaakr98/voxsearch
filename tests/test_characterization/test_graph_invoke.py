@@ -8,12 +8,13 @@ only where the assertion is about real retrieval, and there it reuses the sessio
 The two traversals that matter most are at the bottom: `bump_retry` and `disclaim`. Nothing in
 the existing suite reaches either — `test_streaming_yields_one_update_per_node` stops at
 self_check and `test_requery_loop_runs_and_terminates` ends at no_content — and they are two of
-the three nodes being lifted out of query_graph.py.
+the three nodes lifted out of query_graph.py into app.nodes.generation.terminal.
 """
 
 import pytest
 
-from app.graphs.query_graph import DISCLAIMER, NO_CONTENT_MESSAGE, build_query_graph
+from app.graphs.query_graph import build_query_graph
+from app.nodes.generation.terminal import DISCLAIMER, NO_CONTENT_MESSAGE
 from app.state.query_state import new_query_state
 from app.nodes.generation.generate import UNAVAILABLE_NOTICE
 

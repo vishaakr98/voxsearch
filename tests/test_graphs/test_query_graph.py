@@ -3,7 +3,7 @@ from typing import get_type_hints
 
 from langgraph.graph import END, START, StateGraph
 
-from app.graphs.query_graph import NO_CONTENT_MESSAGE
+from app.nodes.generation.terminal import NO_CONTENT_MESSAGE
 from app.graphs.routing import (
     EMPTY,
     ENOUGH,

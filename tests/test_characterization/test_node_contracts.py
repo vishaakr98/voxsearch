@@ -32,12 +32,13 @@ FACTORIES = {
     "self_check": ("app.nodes.generation.self_check", "make_self_check"),
 }
 
-# The three currently inline in the graph file. They are plain functions, not factories, and
-# these are the ones the restructure extracts.
+# The three that used to live inline in the graph file, before the restructure extracted them.
+# They are plain functions, not factories, which is why they get their own table rather than
+# joining FACTORIES above.
 INLINE_NODES = {
-    "bump_retry": ("app.graphs.query_graph", "bump_retry"),
-    "disclaim": ("app.graphs.query_graph", "disclaim"),
-    "no_content": ("app.graphs.query_graph", "no_content"),
+    "bump_retry": ("app.nodes.generation.terminal", "bump_retry"),
+    "disclaim": ("app.nodes.generation.terminal", "disclaim"),
+    "no_content": ("app.nodes.generation.terminal", "no_content"),
 }
 
 
@@ -181,11 +182,11 @@ def test_no_node_returns_the_state_it_was_given(stub_graph):
 
 # ------------------------------------------------- the three inline nodes, byte for byte
 #
-# Their bodies move to another module. These pin the exact output first.
+# Their bodies moved to app.nodes.generation.terminal. These pin the exact output.
 
 
 def test_bump_retry_increments_from_absent_and_from_present():
-    from app.graphs.query_graph import bump_retry
+    from app.nodes.generation.terminal import bump_retry
 
     assert bump_retry({}) == {"retry_count": 1}
     assert bump_retry({"retry_count": 0}) == {"retry_count": 1}
@@ -193,7 +194,7 @@ def test_bump_retry_increments_from_absent_and_from_present():
 
 
 def test_disclaim_appends_the_disclaimer_after_a_blank_line():
-    from app.graphs.query_graph import DISCLAIMER, disclaim
+    from app.nodes.generation.terminal import DISCLAIMER, disclaim
 
     assert disclaim({"answer": "The keeper served thirty-one years."}) == {
         "answer": f"The keeper served thirty-one years.\n\n{DISCLAIMER}",
@@ -207,13 +208,13 @@ def test_disclaim_on_a_missing_answer_still_produces_the_two_newlines():
     `state.get('answer', '')` means an absent answer yields a string that opens with two blank
     lines. That is what ships today. Changing it is allowed; changing it silently is not.
     """
-    from app.graphs.query_graph import DISCLAIMER, disclaim
+    from app.nodes.generation.terminal import DISCLAIMER, disclaim
 
     assert disclaim({})["answer"] == f"\n\n{DISCLAIMER}"
 
 
 def test_no_content_returns_the_fixed_message_and_clears_references():
-    from app.graphs.query_graph import NO_CONTENT_MESSAGE, no_content
+    from app.nodes.generation.terminal import NO_CONTENT_MESSAGE, no_content
 
     assert no_content({}) == {"answer": NO_CONTENT_MESSAGE, "audio_references": []}
     # Ignores everything in state — the message is fixed, not generated.
@@ -224,9 +225,9 @@ def test_no_content_returns_the_fixed_message_and_clears_references():
 
 
 def test_the_three_user_visible_strings_verbatim():
-    """Product copy, not prompts. Pinned here because two of them live in query_graph.py next to
-    the nodes being extracted and must travel with them."""
-    from app.graphs.query_graph import DISCLAIMER, NO_CONTENT_MESSAGE
+    """Product copy, not prompts. Pinned here because two of them live in
+    app.nodes.generation.terminal next to the nodes that use them and must travel with them."""
+    from app.nodes.generation.terminal import DISCLAIMER, NO_CONTENT_MESSAGE
     from app.nodes.generation.generate import UNAVAILABLE_NOTICE
 
     assert NO_CONTENT_MESSAGE == (

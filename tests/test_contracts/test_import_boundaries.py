@@ -138,7 +138,7 @@ def test_the_known_ingestion_modules_are_specifically_absent(closure):
 
 def test_the_app_side_closure_is_pinned_as_a_tripwire(closure):
     """Deliberately over-pinned, in the spirit of the rest of this gate: today's closure is
-    exactly these 25 app.* modules. A new one appearing here is not necessarily a bug — moving
+    exactly these 26 app.* modules. A new one appearing here is not necessarily a bug — moving
     files during the restructure changes this set on purpose — but it is exactly the kind of
     silent addition (an accidental import creeping into the request path) this file exists to
     surface, so a change is a prompt to look at the diff, not to bump the pin blindly.
@@ -161,6 +161,7 @@ def test_the_app_side_closure_is_pinned_as_a_tripwire(closure):
         "app.nodes.generation.context_assembly",
         "app.nodes.generation.generate",
         "app.nodes.generation.self_check",
+        "app.nodes.generation.terminal",
         "app.nodes.retrieval",
         "app.nodes.retrieval.faiss_search",
         "app.nodes.retrieval.query_analysis",

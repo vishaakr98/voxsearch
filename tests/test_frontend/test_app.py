@@ -40,7 +40,7 @@ DETAIL = {
 HEALTH = {
     "status": "ok",
     "embedding_model": "all-MiniLM-L6-v2",
-    "llm_model": "llama3",
+    "llm_model": "gpt-4o",
     "llm_available": True,
     "transcription_model": "base",
     "books": 1,

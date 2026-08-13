@@ -97,7 +97,7 @@ class ScriptedLLM:
     def complete(self, prompt: str, system: str = "") -> str:
         self.prompts.append(prompt)
         self.systems.append(system)
-        # Honours the token sink the way OllamaLLM does, so tests of the streaming endpoint
+        # Honours the token sink the way OpenAILLM does, so tests of the streaming endpoint
         # exercise the real path rather than a version of it that never emits anything.
         from app.services.llm_service import _token_sink
 

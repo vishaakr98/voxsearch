@@ -6,12 +6,12 @@ properties that follow: nothing is sent unless the flag says so, and nothing abo
 changes because someone is watching it.
 """
 
+from types import SimpleNamespace
+
 import pytest
 
 from app.config import Settings
 from app.services import tracing
-from app.services.llm_service import OllamaLLM, streaming_to
-from tests.test_services.test_llm_service import build
 
 
 TRACING_ENV = (
@@ -113,43 +113,30 @@ def test_hide_io_masks_payloads(monkeypatch):
 def test_spans_are_inert_when_tracing_is_off():
     with tracing.span("anything", detail=1):
         pass
-    with tracing.llm_span("generate", "llama3", [{"role": "user", "content": "hi"}]) as call:
+    span = tracing.llm_span(
+        "generate", "gpt-4o", [{"role": "user", "content": "hi"}], provider="openai"
+    )
+    with span as call:
         call.record("some answer", None)
     assert tracing.current_run_tree() is None
 
 
-def test_instrumentation_does_not_change_what_ollama_is_sent():
-    """test_llm_service asserts on the exact kwargs; tracing must stay out of them."""
-    llm, client = build(["one ", "two"])
-    llm.complete("q")
-    assert set(client.calls[0]) == {"model", "messages", "options", "keep_alive"}
+def response(prompt_tokens=1200, completion_tokens=80, cached=None):
+    """A ChatCompletion as far as the token extraction is concerned.
+
+    Nested under `usage`, which is the part that matters: the counts are not attributes of the
+    response itself, so reading the top level finds nothing.
+    """
+    usage = SimpleNamespace(prompt_tokens=prompt_tokens, completion_tokens=completion_tokens)
+    if cached is not None:
+        usage.prompt_tokens_details = SimpleNamespace(cached_tokens=cached)
+    return SimpleNamespace(usage=usage)
 
 
-def test_instrumentation_does_not_change_the_answer():
-    llm, _ = build(["The keeper ", "served."])
-    blocking = llm.complete("q")
-
-    llm, _ = build(["The keeper ", "served."])
-    with streaming_to(lambda kind, text: None):
-        streamed = llm.complete("q")
-
-    assert streamed == blocking == "The keeper served."
-
-
-class Response:
-    """An Ollama ChatResponse as far as the token extraction is concerned."""
-
-    prompt_eval_count = 1200
-    eval_count = 80
-    total_duration = 5_000_000_000
-    load_duration = 1_000_000_000
-    prompt_eval_duration = 3_000_000_000
-    eval_duration = 1_000_000_000
-
-
-def test_token_counts_are_read_from_the_ollama_response():
-    """Ollama reports these and `complete` used to discard the whole response to keep the string."""
-    assert tracing._usage(Response()) == {
+def test_token_counts_are_read_from_the_response():
+    """`complete` returns the string, so without this the counts would be discarded with the rest of
+    the response and every trace would show a call that apparently cost nothing."""
+    assert tracing._usage(response()) == {
         "input_tokens": 1200,
         "output_tokens": 80,
         "total_tokens": 1280,
@@ -157,16 +144,27 @@ def test_token_counts_are_read_from_the_ollama_response():
 
 
 def test_a_response_without_counts_reports_none():
+    """Not zeros. A streamed call whose usage chunk never arrived reported no counts; saying 0 would
+    make it indistinguishable from a call that really was free."""
     assert tracing._usage(object()) == {}
 
 
-def test_durations_separate_prefill_from_decode():
-    """The split that says where a slow answer went: 3s reading the prompt, 1s writing the answer."""
-    timings = tracing._timings(Response())
-    assert timings["prompt_eval_duration_s"] == 3.0
-    assert timings["eval_duration_s"] == 1.0
-    assert timings["load_duration_s"] == 1.0
+def test_cached_prompt_tokens_are_surfaced():
+    """The same system prompt is resent on all five stages, so prompt caching is the main lever on
+    cost — and a lever nobody adjusts if it is invisible."""
+    assert tracing._cached_tokens(response(cached=1024)) == {"cached_prompt_tokens": 1024}
+    assert tracing._cached_tokens(response()) == {}
+
+
+def test_a_recorded_call_carries_the_counts_and_the_cache_metadata():
+    """Everything in `record` runs inside one try/except that logs and moves on, so a mistake there
+    is invisible except as metadata that quietly stopped arriving."""
+    run = SimpleNamespace(outputs=None, extra={})
+    tracing.LLMCall(run).record("an answer", response(cached=512))
+
+    assert run.outputs["usage_metadata"]["total_tokens"] == 1280
+    assert run.extra["metadata"]["cached_prompt_tokens"] == 512
 
 
 def test_recording_without_a_span_is_harmless():
-    tracing.LLMCall().record("text", Response())
+    tracing.LLMCall().record("text", response())

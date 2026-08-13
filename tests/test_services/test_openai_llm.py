@@ -1,8 +1,8 @@
 """The OpenAI provider, exercised without a network or an API key.
 
-Follows the convention in test_llm_service.py: build the real object, then replace its private
-client with a hand-written fake that records what it was asked. No mocking library, so the fake's
-shape documents the wire contract the production code depends on.
+The convention throughout: build the real object, then hand it a hand-written fake client that
+records what it was asked. No mocking library, so the fake's shape documents the wire contract the
+production code depends on, and a change to that contract shows up here as a change to the fake.
 """
 
 import json
@@ -19,8 +19,8 @@ from app.services.llm_service import strict_json_schema
 
 
 def test_input_schema_is_not_mutated():
-    """model_json_schema() results can be cached and shared, so rewriting one in place would
-    corrupt every later call — including the Ollama path, which needs the original."""
+    """model_json_schema() results can be cached and shared, so rewriting one in place would corrupt
+    every later call — including `structured`'s own second attempt, which rebuilds nothing."""
     original = RelevanceVerdicts.model_json_schema()
     before = json.dumps(original, sort_keys=True)
     strict_json_schema(original)
@@ -354,6 +354,30 @@ def test_streamed_calls_ask_for_usage():
     assert client.calls[0]["stream"] is True
 
 
+def test_each_generation_announces_itself():
+    """An answer that fails verification is regenerated. Without a marker per generation the reader
+    would see the replacement appended to the draft it replaced."""
+    llm, _ = build(chunks=[delta("a "), delta("b")])
+    seen = []
+    with streaming_to(lambda kind, text: seen.append(kind)):
+        llm.complete("first")
+        llm.complete("second")
+
+    assert seen.count("start") == 2
+
+
+def test_the_sink_is_removed_when_the_block_ends():
+    """Streaming is a property of the request, not of the client, so the next caller outside the
+    block must get the blocking path back rather than inheriting the last one's sink."""
+    llm, client = build(chunks=[delta("x")], replies=[reply("x")])
+    with streaming_to(lambda kind, text: None):
+        llm.complete("q")
+    llm.complete("q")
+
+    assert client.calls[0].get("stream") is True
+    assert client.calls[1].get("stream") is not True
+
+
 def test_a_stream_that_breaks_midway_keeps_what_arrived():
     def broken():
         yield delta("partial ")
@@ -462,7 +486,8 @@ def test_a_streamed_answer_also_survives_a_temperature_rejection():
 
 
 def test_blocking_calls_send_only_what_is_expected():
-    """Mirror of the Ollama guarantee: instrumentation must not change the wire payload."""
+    """Instrumentation must not change the wire payload, so the assertion is on the exact kwarg set
+    rather than on the ones we care about — an extra key added by tracing has to fail here."""
     llm, client = build(replies=[reply("ok")])
     llm.complete("q", system="sys")
     assert set(client.calls[0]) == {"model", "messages", "temperature"}
@@ -502,30 +527,23 @@ def test_none_is_an_explicit_choice(monkeypatch):
     assert dispatch(monkeypatch, llm_provider="none", openai_api_key="sk-x") == "NullLLM"
 
 
-def test_ollama_is_still_selectable_and_still_probed(monkeypatch):
-    """The local provider is retained, not deleted — and unlike a hosted API, "is it running" is a
-    cheap and meaningful question, so it is still asked."""
-    got = dispatch(
-        monkeypatch, llm_provider="ollama", llm_host="http://127.0.0.1:1", llm_model="llama3"
-    )
-    assert got == "NullLLM"  # nothing is listening on that port
-
-
 def test_a_key_alone_does_not_switch_provider(monkeypatch):
     """The decision about what leaves the machine is made in config, not inferred from a secret
-    that may have been set for another project entirely — the same stance enable_tracing takes.
-
-    Asserts only that OpenAI was *not* chosen: whether the Ollama branch yields OllamaLLM or
-    NullLLM depends on whether a local server happens to be running, which is not what this is
-    about."""
-    assert dispatch(monkeypatch, llm_provider="ollama", openai_api_key="sk-x") != "OpenAILLM"
+    that may have been set for another project entirely — the same stance enable_tracing takes."""
+    assert dispatch(monkeypatch, llm_provider="none", openai_api_key="sk-x") == "NullLLM"
 
 
-def test_an_unknown_provider_is_rejected_at_construction():
-    """Loudly, at startup, rather than by quietly becoming NullLLM and returning passages forever."""
+@pytest.mark.parametrize("provider", ["gpt", "ollama"])
+def test_an_unknown_provider_is_rejected_at_construction(provider):
+    """Loudly, at startup, rather than by quietly becoming NullLLM and returning passages forever.
+
+    "ollama" is on the list deliberately. It was a provider until its client was deleted, so a .env
+    left over from then must stop the process rather than answer every question with excerpts — and
+    putting the literal back in the Literal without a client to serve it must fail here.
+    """
     from pydantic import ValidationError
 
     from app.config import Settings
 
     with pytest.raises(ValidationError):
-        Settings(_env_file=None, llm_provider="gpt")
+        Settings(_env_file=None, llm_provider=provider)

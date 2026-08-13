@@ -6,7 +6,7 @@ from transformers import AutoTokenizer
 
 from app.ingest.chunker import Chunker
 from app.schemas import Segment
-from app.nodes.embedding.embed import Embedder
+from app.models.embeddings import Embedder
 from app.services.faiss_service import build_index
 
 FIXTURE = Path(__file__).resolve().parent.parent / "data" / "fixtures" / "kessel_point.json"

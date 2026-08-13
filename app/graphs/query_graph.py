@@ -4,7 +4,7 @@ from langgraph.graph import END, START, StateGraph
 
 from app.settings import get_settings
 from app.graphs.states import QueryState
-from app.nodes.embedding.embed import Embedder
+from app.models.embeddings import Embedder
 from app.nodes.generation.context_assembly import make_context_assembly
 from app.nodes.generation.generate import make_generate
 from app.nodes.generation.self_check import make_self_check

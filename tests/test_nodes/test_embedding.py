@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from app.nodes.embedding.embed import Embedder, resolve_device
+from app.models.embeddings import Embedder, resolve_device
 
 
 def test_resolve_device_honours_explicit_choice():
@@ -67,7 +67,7 @@ def test_offline_mode_sets_the_hub_flag(monkeypatch):
     import os
 
     from app.settings import Settings
-    import app.nodes.embedding.embed as embed_module
+    import app.models.embeddings as embed_module
 
     monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
     monkeypatch.setattr(embed_module, "get_settings", lambda: Settings(offline_models=True))

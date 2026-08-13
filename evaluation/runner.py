@@ -6,7 +6,7 @@ from typing import Sequence
 
 from app.ingest.chunker import Chunker
 from app.schemas import Chunk, Segment
-from app.nodes.embedding.embed import Embedder
+from app.models.embeddings import Embedder
 from app.nodes.retrieval.faiss_search import hit_to_dict
 from app.nodes.retrieval.query_analysis import analyse_query, make_query_analysis
 from app.nodes.retrieval.relevance_score import make_relevance_score

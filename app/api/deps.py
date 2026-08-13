@@ -10,7 +10,7 @@ from fastapi import HTTPException, Request
 
 from app.settings import Settings, get_settings
 from app.graphs.query_graph import build_query_graph
-from app.nodes.embedding.embed import Embedder
+from app.models.embeddings import Embedder
 from app.nodes.transcription.transcribe import WhisperTranscriber
 from app.services.faiss_service import BookIndex, load_index
 from app.services.ingestion import rebuild_index

@@ -31,10 +31,12 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # inference runtime under it) rather than app code, which is why they are checked separately
 # below instead of only against the app.* closure.
 #
-# "transcri", not "transcribe": the leaf module app.nodes.transcription.transcribe contains
-# either spelling, but the *package* app.nodes.transcription does not contain "transcribe"
-# ("transcrib" vs "transcrip") — only its shorter common prefix. If the package itself were ever
-# imported without its transcribe submodule, "transcribe" would miss it and "transcri" would not.
+# "transcri", not "transcribe": this concept has been named both ways in this repo — the leaf
+# module is transcribe.py, but until this commit its package was app.nodes.transcription, which
+# does not contain "transcribe" ("transcrib" vs "transcrip"), only the shorter prefix the two
+# words share. A future rename could again land on the noun rather than the verb; "transcri"
+# matches either spelling, "transcribe" alone would not. (Its current package, app.ingest, is
+# already covered by "ingest" below regardless of which spelling the leaf module uses.)
 FORBIDDEN_SUBSTRINGS = (
     "transcri",
     "validate",
@@ -46,12 +48,13 @@ FORBIDDEN_SUBSTRINGS = (
 )
 
 # What today's ingestion side is actually named, so a broken test here names the real modules
-# rather than only a substring. Verified absent from the closure as of HEAD
-# 251f2744b0457d87a34a23c8659ec8fb27bf22b7.
+# rather than only a substring. The first three were renamed by the C11 move into app/ingest/;
+# app.services.ingestion is untouched here and moves in C12. Verified absent from the closure
+# under these paths as part of C11.
 KNOWN_INGESTION_MODULES = (
-    "app.nodes.transcription.transcribe",
-    "app.nodes.transcription.validate",
-    "app.nodes.chunking.chapter_detect",
+    "app.ingest.transcribe",
+    "app.ingest.validate",
+    "app.ingest.chapter_detect",
     "app.services.ingestion",
 )
 

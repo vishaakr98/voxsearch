@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app.settings import get_settings
-from app.nodes.transcription.transcribe import WhisperTranscriber
+from app.ingest.transcribe import WhisperTranscriber
 
 REFERENCE = (
     "The lighthouse at Kessel Point had stood for ninety years before anyone thought to name it. "

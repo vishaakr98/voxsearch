@@ -8,12 +8,12 @@ from time import perf_counter
 from typing import Callable, Sequence
 
 from app.settings import get_settings
-from app.nodes.chunking.chapter_detect import BookPart, assemble_book, detect_chapters
+from app.ingest.chapter_detect import BookPart, assemble_book, detect_chapters
 from app.ingest.chunker import Chunker
 from app.schemas import Chunk, Segment
 from app.models.embeddings import Embedder
-from app.nodes.transcription.transcribe import WhisperTranscriber
-from app.nodes.transcription.validate import QualityReport, assess
+from app.ingest.transcribe import WhisperTranscriber
+from app.ingest.validate import QualityReport, assess
 from app import observability as tracing
 from app.retrievers.faiss_index import BookIndex, build_index, save_index
 from app.stores.metadata import MetadataStore

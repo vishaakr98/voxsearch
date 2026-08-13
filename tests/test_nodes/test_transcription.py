@@ -3,15 +3,15 @@ import subprocess
 
 import pytest
 
-from app.nodes.chunking.chapter_detect import (
+from app.ingest.chapter_detect import (
     BookPart,
     assemble_book,
     chapter_from_filename,
     detect_chapters,
     part_duration,
 )
-from app.nodes.transcription.transcribe import TranscribedSegment, Transcript, WhisperTranscriber
-from app.nodes.transcription.validate import assess, repeated_phrases
+from app.ingest.transcribe import TranscribedSegment, Transcript, WhisperTranscriber
+from app.ingest.validate import assess, repeated_phrases
 from app.retrievers.faiss_index import assert_retrieval_order
 
 REFERENCE = (

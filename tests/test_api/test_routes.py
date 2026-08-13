@@ -588,7 +588,7 @@ def test_the_audio_listing_agrees_with_ingestion_on_chapter_numbers(client, monk
     to get one chapter map at ingest and another from the listing, so a citation's playback link
     pointed at the wrong file."""
     import app.api.routes as routes
-    from app.nodes.chunking.chapter_detect import detect_chapters
+    from app.ingest.chapter_detect import detect_chapters
 
     captured = {}
 

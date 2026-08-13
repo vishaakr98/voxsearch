@@ -4,7 +4,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 
 from app.settings import get_settings
-from app.nodes.transcription.transcribe import Transcript
+from app.ingest.transcribe import Transcript
 
 
 @dataclass(frozen=True)

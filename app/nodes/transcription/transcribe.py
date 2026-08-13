@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from app.config import get_settings
+from app.settings import get_settings
 from app.nodes.chunking.chunk import Segment
 
 

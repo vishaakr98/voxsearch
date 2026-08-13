@@ -144,7 +144,7 @@ def test_the_app_side_closure_is_pinned_as_a_tripwire(closure):
     app_modules = {name for name in closure if name == "app" or name.startswith("app.")}
     assert app_modules == {
         "app",
-        "app.config",
+        "app.settings",
         "app.graphs",
         "app.graphs.query_graph",
         "app.graphs.states",

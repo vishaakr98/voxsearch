@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.api.deps import Services, make_book_id
-from app.config import Settings
+from app.settings import Settings
 from app.main import create_app
 from app.services.job_service import JobStore
 from app.services.metadata_service import MetadataStore

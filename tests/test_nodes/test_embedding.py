@@ -66,7 +66,7 @@ def test_offline_mode_sets_the_hub_flag(monkeypatch):
     what makes 'runs entirely locally' literally true."""
     import os
 
-    from app.config import Settings
+    from app.settings import Settings
     import app.nodes.embedding.embed as embed_module
 
     monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)

@@ -7,7 +7,7 @@ from pathlib import Path
 from time import perf_counter
 from typing import Callable, Sequence
 
-from app.config import get_settings
+from app.settings import get_settings
 from app.nodes.chunking.chapter_detect import BookPart, assemble_book, detect_chapters
 from app.nodes.chunking.chunk import Chunk, Chunker, Segment
 from app.nodes.embedding.embed import Embedder

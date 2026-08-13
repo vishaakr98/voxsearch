@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from langgraph.graph import END, START, StateGraph
 
-from app.config import get_settings
+from app.settings import get_settings
 from app.graphs.states import QueryState
 from app.nodes.embedding.embed import Embedder
 from app.nodes.generation.context_assembly import make_context_assembly

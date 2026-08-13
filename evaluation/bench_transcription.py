@@ -28,7 +28,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from app.config import get_settings
+from app.settings import get_settings
 from app.nodes.transcription.transcribe import WhisperTranscriber
 
 REFERENCE = (

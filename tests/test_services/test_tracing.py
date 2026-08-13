@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.config import Settings
+from app.settings import Settings
 from app.services import tracing
 
 

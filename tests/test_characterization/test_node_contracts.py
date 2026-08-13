@@ -71,7 +71,7 @@ def test_the_three_tri_state_flags_default_to_settings():
     every production call, and nothing else here would notice — the graph shape is unchanged
     because these nodes are unconditional.
     """
-    from app.config import get_settings
+    from app.settings import get_settings
     from app.nodes.generation.self_check import make_self_check
     from app.nodes.retrieval.query_analysis import make_query_analysis
     from app.nodes.retrieval.relevance_score import make_relevance_score

@@ -206,7 +206,7 @@ def test_disabled_reranking_preserves_similarity_order():
 
 
 def test_default_comes_from_config():
-    from app.config import get_settings
+    from app.settings import get_settings
 
     llm = ScriptedLLM(handlers={"RelevanceVerdicts": verdicts("irrelevant")})
     update = make_relevance_score(llm)(state_with(chunk("a")))

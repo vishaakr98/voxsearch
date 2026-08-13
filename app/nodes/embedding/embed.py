@@ -7,7 +7,7 @@ import numpy as np
 import torch
 from sentence_transformers import SentenceTransformer
 
-from app.config import get_settings
+from app.settings import get_settings
 from app.nodes.chunking.chunk import Chunk
 
 

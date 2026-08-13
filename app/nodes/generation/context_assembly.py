@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Sequence
 
-from app.config import get_settings
+from app.settings import get_settings
 from app.graphs.states import QueryState
 
 

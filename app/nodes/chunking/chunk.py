@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from itertools import groupby
 from typing import Iterable, Sequence
 
-from app.config import get_settings
+from app.settings import get_settings
 
 logger = logging.getLogger(__name__)
 

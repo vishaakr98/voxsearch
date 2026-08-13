@@ -51,7 +51,7 @@ def pinned_settings():
     build time, so clearing the cache on the way in is what makes the pins take effect and
     clearing it on the way out is what stops them leaking into the other 383 tests.
     """
-    from app.config import get_settings
+    from app.settings import get_settings
 
     with pytest.MonkeyPatch.context() as patch:
         for key, value in PINNED_SETTINGS.items():

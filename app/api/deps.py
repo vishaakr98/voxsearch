@@ -8,7 +8,7 @@ from pathlib import Path
 
 from fastapi import HTTPException, Request
 
-from app.config import Settings, get_settings
+from app.settings import Settings, get_settings
 from app.graphs.query_graph import build_query_graph
 from app.nodes.embedding.embed import Embedder
 from app.nodes.transcription.transcribe import WhisperTranscriber

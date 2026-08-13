@@ -390,7 +390,7 @@ def test_a_stream_that_breaks_midway_keeps_what_arrived():
 
 
 def test_temperature_can_be_omitted_for_models_that_reject_it():
-    from app.config import Settings
+    from app.settings import Settings
 
     import app.services.llm_service as module
 
@@ -504,7 +504,7 @@ def dispatch(monkeypatch, **overrides):
     runs the suite decides the result, and a real key would make these assertions pass or fail based
     on the machine rather than the code.
     """
-    from app.config import Settings
+    from app.settings import Settings
     import app.services.llm_service as module
 
     monkeypatch.setattr(module, "get_settings", lambda: Settings(_env_file=None, **overrides))
@@ -546,7 +546,7 @@ def test_a_provider_with_no_branch_degrades_instead_of_billing_openai(monkeypatc
     widening the Literal without adding a branch — a fallthrough would hand back OpenAILLM and bill
     a key the operator set for openai against questions they routed elsewhere.
     """
-    from app.config import Settings
+    from app.settings import Settings
     import app.services.llm_service as module
 
     # Proxies a real Settings for every other field so that a regression here fails on the
@@ -574,7 +574,7 @@ def test_an_unknown_provider_is_rejected_at_construction(provider):
     """
     from pydantic import ValidationError
 
-    from app.config import Settings
+    from app.settings import Settings
 
     with pytest.raises(ValidationError):
         Settings(_env_file=None, llm_provider=provider)

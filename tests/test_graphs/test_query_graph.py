@@ -3,12 +3,12 @@ from typing import get_type_hints
 
 from langgraph.graph import END, START, StateGraph
 
-from app.graphs.query_graph import (
+from app.graphs.query_graph import NO_CONTENT_MESSAGE
+from app.graphs.routing import (
     EMPTY,
     ENOUGH,
     FOUND,
     GIVE_UP,
-    NO_CONTENT_MESSAGE,
     REQUERY,
     route_on_context,
     route_on_retrieval,

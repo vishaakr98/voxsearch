@@ -4,7 +4,8 @@ from dataclasses import dataclass, field
 from time import perf_counter
 from typing import Sequence
 
-from app.nodes.chunking.chunk import Chunk, Chunker, Segment
+from app.ingest.chunker import Chunker
+from app.schemas import Chunk, Segment
 from app.nodes.embedding.embed import Embedder
 from app.nodes.retrieval.faiss_search import hit_to_dict
 from app.nodes.retrieval.query_analysis import analyse_query, make_query_analysis

@@ -77,7 +77,7 @@ def test_spoiler_filter_without_progress_permits_everything(index_provider, kess
 
 
 def test_spoiler_filter_records_a_warning_when_nothing_is_permitted(embedder):
-    from app.nodes.chunking.chunk import Chunk
+    from app.schemas import Chunk
     from app.services.faiss_service import build_index
 
     chunks = [Chunk("the keeper trimmed the wick", 1, 10.0, 14.0, 6, 0)]

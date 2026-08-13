@@ -18,7 +18,7 @@ import math
 import numpy as np
 import pytest
 
-from app.nodes.chunking.chunk import Chunk
+from app.schemas import Chunk
 from app.services.faiss_service import build_index
 
 # Every setting that changes what a node returns. Values are today's effective values with a

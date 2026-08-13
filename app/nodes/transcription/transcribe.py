@@ -3,8 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from app.schemas import Segment
 from app.settings import get_settings
-from app.nodes.chunking.chunk import Segment
 
 
 @dataclass(frozen=True)

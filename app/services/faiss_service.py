@@ -8,7 +8,7 @@ from pathlib import Path
 import faiss
 import numpy as np
 
-from app.nodes.chunking.chunk import Chunk
+from app.schemas import Chunk
 
 INDEX_FILENAME = "index.faiss"
 METADATA_FILENAME = "metadata.json"

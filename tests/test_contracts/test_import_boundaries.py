@@ -145,12 +145,11 @@ def test_the_app_side_closure_is_pinned_as_a_tripwire(closure):
     assert app_modules == {
         "app",
         "app.settings",
+        "app.schemas",
         "app.graphs",
         "app.graphs.query_graph",
         "app.graphs.states",
         "app.nodes",
-        "app.nodes.chunking",
-        "app.nodes.chunking.chunk",
         "app.nodes.embedding",
         "app.nodes.embedding.embed",
         "app.nodes.generation",

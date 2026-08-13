@@ -1,6 +1,6 @@
 import pytest
 
-from app.nodes.chunking.chunk import Chunk
+from app.schemas import Chunk
 from evaluation.dataset import (
     DATASET_DIR,
     AnswerSpan,

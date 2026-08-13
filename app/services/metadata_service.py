@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator, Sequence
 
-from app.nodes.chunking.chunk import Chunk
+from app.schemas import Chunk
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS books (

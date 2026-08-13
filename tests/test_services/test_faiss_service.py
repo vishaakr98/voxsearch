@@ -3,7 +3,7 @@ import json
 import numpy as np
 import pytest
 
-from app.nodes.chunking.chunk import Chunk
+from app.schemas import Chunk
 from app.services.faiss_service import (
     METADATA_FILENAME,
     assert_retrieval_order,

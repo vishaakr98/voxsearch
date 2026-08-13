@@ -7,8 +7,8 @@ import numpy as np
 import torch
 from sentence_transformers import SentenceTransformer
 
+from app.schemas import Chunk
 from app.settings import get_settings
-from app.nodes.chunking.chunk import Chunk
 
 
 def resolve_device(preference: str) -> str:

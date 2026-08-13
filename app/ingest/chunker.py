@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from itertools import groupby
 from typing import Iterable, Sequence
 
+from app.schemas import Chunk, Segment
 from app.settings import get_settings
 
 logger = logging.getLogger(__name__)
@@ -14,28 +15,6 @@ logger = logging.getLogger(__name__)
 # Terminal punctuation, any closing quotes/brackets trailing it, then the whitespace before
 # the next sentence. match.end() is therefore the offset of that sentence's first character.
 SENTENCE_BREAK = re.compile(r"(?<=[.!?])[\"'”’)\]]*\s+")
-
-
-@dataclass(frozen=True)
-class Segment:
-    """One transcript segment as emitted by ASR. Times are seconds from media start."""
-
-    text: str
-    start: float
-    end: float
-    chapter_id: int = 1
-
-
-@dataclass(frozen=True)
-class Chunk:
-    """One unit of retrieval. chunk_index is assigned after the whole input is chunked."""
-
-    text: str
-    chapter_id: int
-    start_time: float
-    end_time: float
-    token_count: int
-    chunk_index: int = -1
 
 
 @dataclass(frozen=True)

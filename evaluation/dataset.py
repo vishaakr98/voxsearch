@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
 
-from app.nodes.chunking.chunk import Chunk, Segment
+from app.schemas import Chunk, Segment
 
 DATASET_DIR = Path(__file__).resolve().parent / "datasets"
 

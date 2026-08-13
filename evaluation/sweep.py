@@ -6,7 +6,7 @@ from itertools import product
 from pathlib import Path
 from typing import Iterable, Sequence
 
-from app.nodes.chunking.chunk import Segment
+from app.schemas import Segment
 from app.nodes.embedding.embed import Embedder
 from app.services.llm_service import LLM, get_llm
 from evaluation.dataset import DATASET_DIR, EvalDataset, load_dataset, validate_dataset

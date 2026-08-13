@@ -5,8 +5,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
 
-from app.nodes.chunking.chunk import Segment
 from app.nodes.transcription.transcribe import Transcript
+from app.schemas import Segment
 
 # Leading or trailing number in a filename: "01-chapter.mp3", "chapter_03.mp3", "part 2.m4a".
 FILENAME_NUMBER = re.compile(r"(?:^|[^0-9])(\d{1,3})(?:[^0-9]|$)")

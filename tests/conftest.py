@@ -4,7 +4,8 @@ from pathlib import Path
 import pytest
 from transformers import AutoTokenizer
 
-from app.nodes.chunking.chunk import Chunker, Segment
+from app.ingest.chunker import Chunker
+from app.schemas import Segment
 from app.nodes.embedding.embed import Embedder
 from app.services.faiss_service import build_index
 
@@ -191,7 +192,7 @@ def late_start_graph(embedder):
     everything. The Kessel fixture cannot reach a zero cutoff because its first chunk
     starts at 0.0."""
     from app.graphs.query_graph import build_query_graph
-    from app.nodes.chunking.chunk import Chunk
+    from app.schemas import Chunk
 
     chunks = [
         Chunk("the keeper trimmed the wick", 1, 10.0, 14.0, 6, 0),

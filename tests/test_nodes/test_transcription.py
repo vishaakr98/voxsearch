@@ -241,7 +241,7 @@ def test_assembled_book_satisfies_the_index_invariant():
         for i in (1, 2, 3)
     ]
     segments = assemble_book(parts)
-    from app.nodes.chunking.chunk import Chunk
+    from app.schemas import Chunk
 
     chunks = [
         Chunk(s.text, s.chapter_id, s.start, s.end, 5, i) for i, s in enumerate(segments)

@@ -1,6 +1,7 @@
 import pytest
 
-from app.nodes.chunking.chunk import Chunker, Segment
+from app.ingest.chunker import Chunker
+from app.schemas import Segment
 
 
 @pytest.fixture

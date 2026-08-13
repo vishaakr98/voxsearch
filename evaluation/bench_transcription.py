@@ -124,7 +124,7 @@ def sustained(directory: Path, **options) -> None:
     if not files:
         raise SystemExit(f"no audio in {directory}")
 
-    # One shared transcriber, as ingestion.py does -- reloading per file would measure model
+    # One shared transcriber, as pipeline.py does -- reloading per file would measure model
     # loading rather than throughput.
     transcriber = WhisperTranscriber(**options)
     print(f"{len(files)} files from {directory}")

@@ -30,7 +30,7 @@ from app.api.models import (
 from app.ingest.chapter_detect import detect_chapters
 from app.state.query_state import new_query_state
 from app.nodes.generation.self_check import citations
-from app.services.ingestion import IngestionError, ingest_book
+from app.ingest.pipeline import IngestionError, ingest_book
 from app.stores.jobs import JobRecord
 from app import observability as tracing
 from app.models.llm import streaming_to

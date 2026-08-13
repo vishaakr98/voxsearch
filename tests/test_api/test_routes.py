@@ -239,7 +239,7 @@ def test_index_stats_does_not_load_or_rebuild_indexes(client, services):
 def stub_ingestion(monkeypatch, captured: dict):
     """Captures what run_ingestion hands to ingest_book, without running Whisper."""
     import app.api.routes as routes
-    from app.services.ingestion import IngestionResult
+    from app.ingest.pipeline import IngestionResult
 
     def fake(**kwargs):
         captured.update(kwargs)

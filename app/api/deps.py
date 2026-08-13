@@ -13,7 +13,7 @@ from app.graphs.query_graph import build_query_graph
 from app.models.embeddings import Embedder
 from app.ingest.transcribe import WhisperTranscriber
 from app.retrievers.faiss_index import BookIndex, load_index
-from app.services.ingestion import rebuild_index
+from app.ingest.pipeline import rebuild_index
 
 logger = logging.getLogger(__name__)
 from app.stores.jobs import JobStore

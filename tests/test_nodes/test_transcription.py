@@ -287,7 +287,7 @@ def test_transcribes_real_audio_with_known_ground_truth(tmp_path):
 def test_progress_is_reported_per_file(tmp_path, monkeypatch):
     """One update for a whole batch leaves the caller unable to tell progress from a hang — five
     files of an audiobook is over twenty minutes with no sign of life."""
-    from app.services import ingestion
+    from app.ingest import pipeline as ingestion
 
     files = []
     for index in (1, 2, 3):
@@ -345,7 +345,7 @@ def test_concurrent_transcription_still_returns_the_book_in_order(tmp_path):
     reordered book leaks content past the listener's progress with no error."""
     import time
 
-    from app.services import ingestion
+    from app.ingest import pipeline as ingestion
 
     # The first file is slowest, so completion order is the reverse of book order.
     delays = {"01-chapter.wav": 0.20, "02-chapter.wav": 0.10, "03-chapter.wav": 0.01}
@@ -370,7 +370,7 @@ def test_concurrent_transcription_still_returns_the_book_in_order(tmp_path):
 
 
 def test_remaining_estimate_extrapolates_from_completed_files():
-    from app.services.ingestion import _estimate_remaining
+    from app.ingest.pipeline import _estimate_remaining
 
     assert _estimate_remaining(1, 5, 60) == 240.0
     assert _estimate_remaining(4, 5, 240) == 60.0

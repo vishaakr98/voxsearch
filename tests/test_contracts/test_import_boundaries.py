@@ -48,14 +48,13 @@ FORBIDDEN_SUBSTRINGS = (
 )
 
 # What today's ingestion side is actually named, so a broken test here names the real modules
-# rather than only a substring. The first three were renamed by the C11 move into app/ingest/;
-# app.services.ingestion is untouched here and moves in C12. Verified absent from the closure
-# under these paths as part of C11.
+# rather than only a substring. All four now live under app.ingest, the package that holds every
+# ingestion-side module. Verified absent from the closure under these paths.
 KNOWN_INGESTION_MODULES = (
     "app.ingest.transcribe",
     "app.ingest.validate",
     "app.ingest.chapter_detect",
-    "app.services.ingestion",
+    "app.ingest.pipeline",
 )
 
 # The subprocess script. Diffs sys.modules around the one import rather than dumping everything

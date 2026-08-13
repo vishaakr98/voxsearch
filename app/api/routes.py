@@ -31,10 +31,10 @@ from app.nodes.chunking.chapter_detect import detect_chapters
 from app.state.query_state import new_query_state
 from app.nodes.generation.self_check import citations
 from app.services.ingestion import IngestionError, ingest_book
-from app.services.job_service import JobRecord
+from app.stores.jobs import JobRecord
 from app import observability as tracing
 from app.models.llm import streaming_to
-from app.services.metadata_service import BookRecord
+from app.stores.metadata import BookRecord
 
 logger = logging.getLogger(__name__)
 router = APIRouter()

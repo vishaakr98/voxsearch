@@ -16,9 +16,9 @@ from app.retrievers.faiss_index import BookIndex, load_index
 from app.services.ingestion import rebuild_index
 
 logger = logging.getLogger(__name__)
-from app.services.job_service import JobStore
+from app.stores.jobs import JobStore
 from app.models.llm import LLM, get_llm
-from app.services.metadata_service import MetadataStore
+from app.stores.metadata import MetadataStore
 
 SLUG = re.compile(r"[^a-z0-9]+")
 

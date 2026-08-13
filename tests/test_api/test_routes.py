@@ -7,8 +7,8 @@ from fastapi.testclient import TestClient
 from app.api.deps import Services, make_book_id
 from app.settings import Settings
 from app.main import create_app
-from app.services.job_service import JobStore
-from app.services.metadata_service import MetadataStore
+from app.stores.jobs import JobStore
+from app.stores.metadata import MetadataStore
 from tests.conftest import ScriptedLLM, label_every_excerpt
 
 

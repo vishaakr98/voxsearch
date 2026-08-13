@@ -529,8 +529,39 @@ def test_none_is_an_explicit_choice(monkeypatch):
 
 def test_a_key_alone_does_not_switch_provider(monkeypatch):
     """The decision about what leaves the machine is made in config, not inferred from a secret
-    that may have been set for another project entirely — the same stance enable_tracing takes."""
+    that may have been set for another project entirely — the same stance enable_tracing takes.
+
+    Identical in body to the test above by construction: with only "openai" and "none" left, "a
+    provider that is not openai" *is* "none". Kept separate because the two assertions stop being
+    the same the moment a third provider exists, and that is when the stance needs pinning.
+    """
     assert dispatch(monkeypatch, llm_provider="none", openai_api_key="sk-x") == "NullLLM"
+
+
+def test_a_provider_with_no_branch_degrades_instead_of_billing_openai(monkeypatch):
+    """The terminal `return NullLLM()` in get_llm, which the Literal makes unreachable today.
+
+    Cannot go through `dispatch`: Settings would reject the value before get_llm ever sees it, which
+    is the point of the Literal but also why this branch needs a fake to reach. What it guards is
+    widening the Literal without adding a branch — a fallthrough would hand back OpenAILLM and bill
+    a key the operator set for openai against questions they routed elsewhere.
+    """
+    from app.config import Settings
+    import app.services.llm_service as module
+
+    # Proxies a real Settings for every other field so that a regression here fails on the
+    # assertion — "OpenAILLM" != "NullLLM" — rather than on OpenAILLM's constructor tripping over a
+    # half-built stub, which would look like a broken test instead of a billed one.
+    configured = Settings(_env_file=None, llm_provider="openai", openai_api_key="sk-would-be-billed")
+
+    class WidenedSettings:
+        llm_provider = "anthropic"
+
+        def __getattr__(self, name):
+            return getattr(configured, name)
+
+    monkeypatch.setattr(module, "get_settings", lambda: WidenedSettings())
+    assert type(module.get_llm()).__name__ == "NullLLM"
 
 
 @pytest.mark.parametrize("provider", ["gpt", "ollama"])

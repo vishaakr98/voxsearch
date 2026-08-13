@@ -110,8 +110,8 @@ class Settings(BaseSettings):
     # not a recommendation, and warm() will report a wrong id as a startup warning.
     openai_model: str = "gpt-4o"
     openai_judge_model: str = "gpt-4o-mini"
-    # Empty means the SDK's own default. Exists so Azure and proxy deployments do not have to
-    # borrow llm_host, which means something else entirely.
+    # Empty means the SDK's own default. Exists so Azure and proxy deployments have somewhere to
+    # point the client without overloading the provider setting.
     openai_base_url: str = ""
     # Explicit so 429 and 5xx behaviour is a decision rather than whatever the SDK ships. Note this
     # multiplies llm_timeout_seconds: 120s x 3 attempts is a six-minute worst case inside a

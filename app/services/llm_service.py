@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import logging
-import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
@@ -455,7 +454,8 @@ def get_llm() -> LLM:
     Never raises. A provider that is configured but unusable — no key, or the package missing —
     degrades to returning retrieved passages, which is the behaviour every node already handles for
     "none". It degrades rather than raising because a reader asking a question should get the
-    passages that were found, not a 500.
+    passages that were found, not a 500 — and it degrades rather than substituting some other
+    provider, so nobody is billed for a backend they did not ask for.
     """
     settings = get_settings()
     provider = settings.llm_provider
@@ -466,20 +466,28 @@ def get_llm() -> LLM:
         logger.info("llm_provider is none: answers will be retrieved passages only")
         return NullLLM()
 
-    # Everything below is the openai path, reached without a test on `provider` because the Literal
-    # admits nothing else. Adding a provider means adding a branch here, not falling through to this
-    # one — which is why the settings field is a Literal and not a str.
-    if not settings.openai_api_key:
-        logger.warning(
-            "llm_provider is openai but no OPENAI_API_KEY is set — in the environment or in "
-            ".env — so answers will be retrieved passages only"
-        )
-        return NullLLM()
-    try:
-        return OpenAILLM()
-    except ImportError:
-        logger.warning(
-            "llm_provider is openai but the openai package is not installed "
-            "(pip install -r requirements.txt); answers will be retrieved passages only"
-        )
-        return NullLLM()
+    if provider == "openai":
+        if not settings.openai_api_key:
+            logger.warning(
+                "llm_provider is openai but no OPENAI_API_KEY is set — in the environment or in "
+                ".env — so answers will be retrieved passages only"
+            )
+            return NullLLM()
+        try:
+            return OpenAILLM()
+        except ImportError:
+            logger.warning(
+                "llm_provider is openai but the openai package is not installed "
+                "(pip install -r requirements.txt); answers will be retrieved passages only"
+            )
+            return NullLLM()
+
+    # Unreachable while the Literal admits only the two values handled above, and deliberately not
+    # deleted: the Literal stops an *unknown* provider, not a known one whose branch nobody wrote.
+    # Widening it without adding a branch lands here and degrades, instead of falling through to
+    # whichever provider happens to be last.
+    logger.warning(
+        "llm_provider is %r but get_llm has no branch for it: answers will be retrieved passages only",
+        provider,
+    )
+    return NullLLM()

@@ -227,8 +227,9 @@ usable key the pipeline returns retrieved passages instead of a generated answer
 failing, and the test suite runs unaffected either way (it pins `VOXSEARCH_LLM_PROVIDER=none` so it
 can never call out or spend anything).
 
-On Apple Silicon, run Whisper natively rather than in Docker — containers on macOS have no Metal
-access, so inference falls back to CPU.
+On Apple Silicon, run Whisper natively rather than in Docker. CTranslate2 has no Metal backend, so
+transcription is CPU-bound either way — what native buys is the absence of the Linux VM's overhead.
+The embedder is the one that actually loses MPS inside a container.
 
 ### Configuration
 

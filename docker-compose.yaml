@@ -1,8 +1,8 @@
 # Deployment and reproducibility, not local development.
 #
-# On macOS, Docker runs a Linux VM with no Metal access, so the embedder loses MPS and transcription
-# is slower than running it natively. Develop with a local virtualenv; use this to hand someone a
-# working system.
+# On macOS, Docker runs a Linux VM with no Metal access, so the embedder loses MPS. Transcription is
+# slower too, but from VM overhead rather than Metal — CTranslate2 is CPU-bound either way. Develop
+# with a local virtualenv; use this to hand someone a working system.
 
 name: voxsearch
 

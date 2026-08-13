@@ -9,7 +9,6 @@ set -uo pipefail
 do_stop_only=0
 do_status=0
 use_docker=0
-with_ollama=0
 do_all=0
 targets=""
 
@@ -17,7 +16,7 @@ usage() {
   cat <<'EOF'
 Usage: scripts/restart.sh [options] [service ...]
 
-Services: api frontend mlflow ollama
+Services: api frontend mlflow
 
   Named explicitly, a service is restarted whether or not it is already up.
   Named nothing, every project service currently running is restarted -- and if
@@ -28,7 +27,6 @@ Options:
   --status         Report what is running, then exit
   --stop           Stop the services; do not start them again
   --docker         Act on the Docker Compose stack instead of local processes
-  --with-ollama    (disabled for restart) Ollama is not started by these scripts any more
   --force          Act even with ingestion in flight, and skip the prompt
   --no-wait        Return as soon as the processes are spawned
   -h, --help       This message
@@ -75,7 +73,6 @@ while [ $# -gt 0 ]; do
     --status)      do_status=1 ;;
     --stop)        do_stop_only=1 ;;
     --docker)      use_docker=1 ;;
-    --with-ollama) with_ollama=1 ;;
     --force)       force=1 ;;
     --no-wait)     wait_ready=0 ;;
     -h|--help)     usage; exit 0 ;;
@@ -113,9 +110,6 @@ elif [ -z "$(printf '%s' "$targets" | tr -d ' ')" ]; then
   for svc in $MANAGED; do
     if running "$svc"; then targets="$targets $svc"; else skipped="$skipped $svc"; fi
   done
-  if [ "$with_ollama" -eq 1 ]; then
-    targets="$targets ollama"
-  fi
   if [ -z "$(printf '%s' "$targets" | tr -d ' ')" ]; then
     if [ "$do_stop_only" -eq 1 ]; then
       say "nothing running."
@@ -140,17 +134,6 @@ fi
 
 failed=""
 for svc in $targets; do
-  if [ "$svc" = ollama ]; then
-    # Stopping stays live — with the provider on OpenAI, stopping Ollama is the useful
-    # direction. Starting it is what this configuration is avoiding.
-    if [ "$do_stop_only" -eq 1 ]; then
-      ollama_stop
-    else
-      # ollama_restart || failed="$failed ollama"
-      warn "  ollama: restart disabled in this configuration; use scripts/stop.sh --with-ollama"
-    fi
-    continue
-  fi
   if ! stop_service "$svc"; then
     failed="$failed $svc"
     continue

@@ -95,7 +95,7 @@ class Settings(BaseSettings):
     # not silently start billing this one and shipping transcript excerpts. "none" is not
     # decoration — it is how the test suite, CI and a demo laptop say "no model, return passages"
     # without having to unset a key.
-    llm_provider: Literal["openai", "ollama", "none"] = "openai"
+    llm_provider: Literal["openai", "none"] = "openai"
 
     # ---------------------------------------------------------------- openai
     # Aliased so it is read as OPENAI_API_KEY, the name the SDK and every other tool already use;
@@ -126,30 +126,18 @@ class Settings(BaseSettings):
     # network would otherwise blow that and have start.sh replace a healthy process.
     openai_probe_timeout_seconds: float = 10.0
 
-    # ---------------------------------------------------------------- ollama
-    # Ollama only. Ignored when llm_provider is openai.
-    llm_model: str = "llama3"
-    llm_host: str = "http://localhost:11434"
-    # Provider-neutral: both backends read these.
+    # ------------------------------------------------------------ generation
+    # Read by whoever is answering rather than by one provider. The llm_ prefix is older than the
+    # openai_ block above and kept: these names are the ones deployments already set.
     llm_temperature: float = 0.0
     llm_timeout_seconds: float = 120.0
-    # The prompt budget for **every** provider, not an Ollama setting despite the name. Context
-    # assembly trims to llm_context_tokens - llm_answer_reserve_tokens; Ollama additionally sends it
-    # as num_ctx. Renaming it would silently move the budget for both backends.
+    # The prompt budget. Context assembly trims to llm_context_tokens - llm_answer_reserve_tokens.
     #
-    # Left at 8192 deliberately. It is now also a spend cap: raising it to a 128k window would let
-    # generation and self-check send an order of magnitude more paid tokens per question, and would
-    # change the behaviour of a pipeline whose measurements were all taken here.
+    # Left at 8192 deliberately. It started as Llama 3's window and is now also a spend cap: raising
+    # it to a 128k window would let generation and self-check send an order of magnitude more paid
+    # tokens per question, and would change the behaviour of a pipeline whose measurements were all
+    # taken here.
     llm_context_tokens: int = 8192
-    # Ollama only. How long it keeps the model resident between questions. Its default is five
-    # minutes, after which a reader returning from a coffee pays a ~10s reload before the first
-    # token. -1 keeps it loaded; set a duration like "10m" to give the memory back on a shared
-    # machine. Meaningless for a hosted API, which holds nothing for us.
-    llm_keep_alive: str = "-1"
-    # Ollama only. How long an availability answer is reused, because each real probe is a round
-    # trip and /health is polled once a second by the readiness probe and twice per Streamlit
-    # rerun. The OpenAI provider answers availability from key presence and needs no cache.
-    llm_availability_ttl_seconds: float = 10.0
     llm_answer_reserve_tokens: int = 800
 
     # On with a hosted provider. Ablation on the Kessel fixture measured this as *harmful* with
@@ -219,14 +207,11 @@ class Settings(BaseSettings):
         """The model /health and the startup log should name.
 
         Reported from settings rather than from the client so it still names the model that *would*
-        be used when the provider is unusable — which is what the Ollama path already does with
-        "llama3, unavailable" — and so NullLLM, which has no model, needs no special case.
+        be used when the provider is unusable — a key that is missing reports the model as
+        unavailable rather than reporting no model — and so NullLLM, which has no model, needs no
+        special case.
         """
-        if self.llm_provider == "openai":
-            return self.openai_model
-        if self.llm_provider == "ollama":
-            return self.llm_model
-        return ""
+        return self.openai_model if self.llm_provider == "openai" else ""
 
 
 @lru_cache

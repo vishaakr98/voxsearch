@@ -123,7 +123,7 @@ def build_query_graph(
     serialisable for checkpointing and each node remains callable on its own in tests.
 
     Token counting for context assembly borrows the embedding tokenizer as a conservative
-    upper bound — see context_assembly for why an exact Llama count is not available.
+    upper bound — see context_assembly for why an estimate is used rather than an exact count.
     """
     llm = llm or NullLLM()
     count_tokens = lambda text: len(embedder.tokenizer.encode(text, add_special_tokens=False))

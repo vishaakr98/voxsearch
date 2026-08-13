@@ -91,8 +91,8 @@ def classify_scope(query: str, query_type: str) -> str:
 def analyse_query(state: QueryState) -> dict:
     """Heuristic stand-in for the LLM analysis node.
 
-    Deliberately rule-based for now: it makes the graph runnable without Ollama, and the
-    rules are cheap to compare against the LLM later — if the LLM does not beat regexes on
+    Deliberately rule-based for now: it makes the graph runnable with no provider configured, and
+    the rules are cheap to compare against the LLM later — if the LLM does not beat regexes on
     a labelled set, it is 400ms per query buying nothing.
     """
     query = state["query"]

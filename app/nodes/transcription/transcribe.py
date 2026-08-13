@@ -58,8 +58,8 @@ class WhisperTranscriber:
 
     Faster-Whisper runs the same weights through CTranslate2, roughly 4x faster at equal
     accuracy. CTranslate2 has no Metal backend, so this is CPU-bound on Apple Silicon and int8
-    quantisation is where the speed comes from — unlike Ollama, running natively buys no GPU
-    here.
+    quantisation is where the speed comes from — running natively rather than in Docker buys no GPU
+    here, only the absence of container overhead.
     """
 
     def __init__(

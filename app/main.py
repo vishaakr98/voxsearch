@@ -46,9 +46,11 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         if orphaned:
             logger.warning("marked %d interrupted job(s) as failed", orphaned)
 
-        # Both models are lazy in a way that charges the first user rather than the boot: the
-        # embedder builds its compute graph on first encode, and Ollama loads weights on first
-        # chat. Paying both here moves the cost to where it is expected.
+        # The embedder is lazy in a way that charges the first user rather than the boot: it builds
+        # its compute graph on first encode. Paying that here moves the cost to where it is
+        # expected. The LLM's warm-up is a different thing — one cheap call that confirms the
+        # configured model id exists, so a typo is a startup warning rather than five failed stages
+        # on the first question.
         services.warm()
 
         llm_available = services.llm.available()
@@ -56,8 +58,8 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
             "ready: embeddings=%s llm=%s/%s(%s) books=%d",
             services.embedder.model_name,
             services.settings.llm_provider,
-            # The model the configured provider would use, not settings.llm_model — which is
-            # Ollama's and would report llama3 while OpenAI answered every question.
+            # The model the configured provider would use, which is empty for "none" — hence the
+            # dash rather than a blank field in the middle of the line.
             services.settings.llm_model_in_use or "-",
             "available" if llm_available else "unavailable",
             services.metadata.count_books(),

@@ -8,7 +8,6 @@ from contextvars import ContextVar
 from copy import deepcopy
 from typing import Callable, Iterator, Protocol, TypeVar
 
-import ollama
 from pydantic import BaseModel, ValidationError
 
 from app.config import get_settings
@@ -26,19 +25,6 @@ Schema = TypeVar("Schema", bound=BaseModel)
 #
 # Contexts are per-thread, so the sink must be installed in the same thread that runs the graph.
 _token_sink: ContextVar[Callable[[str, str], None] | None] = ContextVar("token_sink", default=None)
-
-
-def parse_keep_alive(value: str) -> int | str:
-    """Ollama takes either a number of seconds or a duration string like "10m".
-
-    A bare number has to be sent as a number: the string "-1" is neither, and Ollama rejects the
-    whole request with `time: missing unit in duration "-1"` — which fails every completion, not
-    just the residency hint attached to it.
-    """
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return value
 
 
 # Keywords OpenAI's strict schema mode rejects outright. Stripped rather than translated: they are
@@ -144,184 +130,6 @@ class LLM(Protocol):
     def structured(self, prompt: str, schema: type[Schema], system: str = "") -> Schema | None: ...
 
 
-class OllamaLLM:
-    """Ollama client with schema-constrained decoding and a hard rule: never raise.
-
-    A local 8B model produces malformed or out-of-range output often enough that treating it
-    as an exception would take down the whole query. Failures return None so the calling node
-    can fall back to a deterministic default instead.
-    """
-
-    def __init__(
-        self,
-        model: str | None = None,
-        host: str | None = None,
-        temperature: float | None = None,
-        timeout: float | None = None,
-        num_ctx: int | None = None,
-    ) -> None:
-        settings = get_settings()
-        self.model = model or settings.llm_model
-        self.host = host or settings.llm_host
-        self.temperature = temperature if temperature is not None else settings.llm_temperature
-        self.num_ctx = num_ctx or settings.llm_context_tokens
-        self.keep_alive = parse_keep_alive(settings.llm_keep_alive)
-        self._client = ollama.Client(
-            host=self.host, timeout=timeout or settings.llm_timeout_seconds
-        )
-        self._is_available = False
-        self._checked_until = 0.0
-
-    def available(self, refresh: bool = False) -> bool:
-        """Whether the model is loadable, cached for a few seconds.
-
-        `/health` is polled by the readiness probe once a second, by the Docker healthcheck every
-        thirty, and twice by every Streamlit rerun. Each uncached answer is an HTTP round trip,
-        and when Ollama is unreachable-but-not-refused it blocks for the full client timeout and
-        logs a warning — so an outage produced hundreds of slow, identical log lines.
-        """
-        now = time.monotonic()
-        if not refresh and now < self._checked_until:
-            return self._is_available
-
-        try:
-            names = {m.model for m in self._client.list().models}
-            result = any(n == self.model or n.startswith(f"{self.model}:") for n in names)
-        except Exception as error:
-            if self._is_available or not self._checked_until:
-                logger.warning("ollama unreachable at %s: %s", self.host, error)
-            result = False
-
-        self._is_available = result
-        self._checked_until = now + get_settings().llm_availability_ttl_seconds
-        return result
-
-    def warm(self) -> None:
-        """Loads the model now so the first real question does not pay for it.
-
-        Ollama unloads after five minutes idle, and reloading an 8B model measured ~10s. That
-        cost otherwise lands on whichever question happens to be first — including the first one
-        after every restart, which is the one that forms the impression.
-        """
-        try:
-            self._client.chat(
-                model=self.model,
-                messages=[{"role": "user", "content": "ok"}],
-                options={**self._options(), "num_predict": 1},
-                keep_alive=self.keep_alive,
-            )
-        except Exception as error:
-            logger.warning("ollama warm-up failed: %s", error)
-
-    def complete(self, prompt: str, system: str = "") -> str:
-        sink = _token_sink.get()
-        if sink is not None:
-            return self._complete_streaming(prompt, system, sink)
-        messages = self._messages(prompt, system)
-        with tracing.llm_span("generate", self.model, messages, **self._options()) as call:
-            try:
-                response = self._client.chat(
-                    model=self.model,
-                    messages=messages,
-                    options=self._options(),
-                    keep_alive=self.keep_alive,
-                )
-            except Exception as error:
-                logger.warning("ollama completion failed: %s", error)
-                return ""
-            # The response is kept rather than reduced to its text immediately: the token counts
-            # and the prefill/decode split live on it, and they are the whole point of tracing a
-            # model call.
-            text = (response.message.content or "").strip()
-            call.record(text, response)
-            return text
-
-    def _complete_streaming(self, prompt: str, system: str, sink) -> str:
-        """Same completion, forwarded token by token as it arrives.
-
-        Returns the whole answer exactly as the blocking path does, so every node downstream —
-        including the self-check that may reject it — is unaffected by whether anyone was watching.
-        """
-        parts: list[str] = []
-        messages = self._messages(prompt, system)
-        with tracing.llm_span(
-            "generate", self.model, messages, streamed=True, **self._options()
-        ) as call:
-            final = None
-            try:
-                sink("start", "")
-                for chunk in self._client.chat(
-                    model=self.model,
-                    messages=messages,
-                    options=self._options(),
-                    keep_alive=self.keep_alive,
-                    stream=True,
-                ):
-                    piece = chunk.message.content or ""
-                    if piece:
-                        parts.append(piece)
-                        sink("token", piece)
-                    # Counts arrive only on the closing chunk, so the last one seen is the one
-                    # carrying them.
-                    final = chunk
-            except Exception as error:
-                logger.warning("ollama streaming completion failed: %s", error)
-            text = "".join(parts).strip()
-            call.record(text, final)
-            return text
-
-    def structured(self, prompt: str, schema: type[Schema], system: str = "") -> Schema | None:
-        """Constrains decoding to the schema, then validates and retries once.
-
-        Schema-constrained decoding makes malformed JSON rare but not impossible, and it
-        cannot enforce semantics — a score outside 0..1 still parses. Validation is therefore
-        the real gate; the retry exists because a second sample often succeeds where the
-        first drifted.
-        """
-        messages = self._messages(prompt, system)
-        for attempt in (1, 2):
-            # One span per attempt, so a retry is visible as a retry rather than as a single slow
-            # call — the second sample is a real cost and hiding it inside the first would make
-            # the schema look cheaper than it is.
-            with tracing.llm_span(
-                schema.__name__,
-                self.model,
-                messages,
-                schema=schema.__name__,
-                attempt=attempt,
-                **self._options(),
-            ) as call:
-                try:
-                    response = self._client.chat(
-                        model=self.model,
-                        messages=messages,
-                        format=schema.model_json_schema(),
-                        options=self._options(),
-                        keep_alive=self.keep_alive,
-                    )
-                    content = response.message.content or ""
-                    call.record(content, response)
-                    return schema.model_validate_json(content)
-                except (ValidationError, json.JSONDecodeError) as error:
-                    logger.warning(
-                        "structured output invalid (attempt %d/2) for %s: %s",
-                        attempt,
-                        schema.__name__,
-                        error,
-                    )
-                except Exception as error:
-                    logger.warning("ollama structured call failed: %s", error)
-                    return None
-        return None
-
-    def _messages(self, prompt: str, system: str) -> list[dict[str, str]]:
-        messages = [{"role": "system", "content": system}] if system else []
-        return messages + [{"role": "user", "content": prompt}]
-
-    def _options(self) -> dict:
-        return {"temperature": self.temperature, "num_ctx": self.num_ctx}
-
-
 # Statuses that will not fix themselves inside a request: a bad key, a forbidden project, a model
 # that does not exist. Retrying them burns five more paid calls per question for the same answer.
 _FATAL_STATUSES = (401, 403, 404)
@@ -338,7 +146,7 @@ def _rejects_temperature(error: Exception) -> bool:
 
 
 class OpenAILLM:
-    """OpenAI client, holding the same never-raise contract as OllamaLLM.
+    """OpenAI client, under a hard rule: never raise.
 
     Two models, split along the Protocol's own seam. `complete()` writes the answer and has exactly
     one caller; `structured()` does the four judging stages — labelling a chunk, locating a
@@ -592,8 +400,8 @@ class OpenAILLM:
         return messages + [{"role": "user", "content": prompt}]
 
     def _options(self, model: str) -> dict:
-        """No num_ctx or keep_alive equivalent: the context window is the model's own, and nothing
-        is held resident for us.
+        """Temperature is the only per-request option: the context window is the model's own, and
+        `llm_context_tokens` is spent trimming the prompt rather than sent on the wire.
 
         Per model, not per client: `openai_send_temperature=false` disables it everywhere, but a
         single model having rejected it only omits it for that model.
@@ -644,9 +452,10 @@ class NullLLM:
 def get_llm() -> LLM:
     """The configured provider, or NullLLM if it cannot be used.
 
-    Never raises and never falls back between providers. A misconfigured provider degrades to
-    returning retrieved passages — the same behaviour every node already handles — rather than
-    quietly billing a different backend than the one that was asked for.
+    Never raises. A provider that is configured but unusable — no key, or the package missing —
+    degrades to returning retrieved passages, which is the behaviour every node already handles for
+    "none". It degrades rather than raising because a reader asking a question should get the
+    passages that were found, not a 500.
     """
     settings = get_settings()
     provider = settings.llm_provider
@@ -657,23 +466,20 @@ def get_llm() -> LLM:
         logger.info("llm_provider is none: answers will be retrieved passages only")
         return NullLLM()
 
-    if provider == "openai":
-        if not settings.openai_api_key:
-            logger.warning(
-                "llm_provider is openai but no OPENAI_API_KEY is set — in the environment or in "
-                ".env — so answers will be retrieved passages only"
-            )
-            return NullLLM()
-        try:
-            return OpenAILLM()
-        except ImportError:
-            logger.warning(
-                "llm_provider is openai but the openai package is not installed "
-                "(pip install -r requirements.txt); answers will be retrieved passages only"
-            )
-            return NullLLM()
-
-    # Ollama is probed rather than assumed: it is a local process that may simply not be running,
-    # and unlike a hosted API that question has a cheap, meaningful answer.
-    llm = OllamaLLM()
-    return llm if llm.available() else NullLLM()
+    # Everything below is the openai path, reached without a test on `provider` because the Literal
+    # admits nothing else. Adding a provider means adding a branch here, not falling through to this
+    # one — which is why the settings field is a Literal and not a str.
+    if not settings.openai_api_key:
+        logger.warning(
+            "llm_provider is openai but no OPENAI_API_KEY is set — in the environment or in "
+            ".env — so answers will be retrieved passages only"
+        )
+        return NullLLM()
+    try:
+        return OpenAILLM()
+    except ImportError:
+        logger.warning(
+            "llm_provider is openai but the openai package is not installed "
+            "(pip install -r requirements.txt); answers will be retrieved passages only"
+        )
+        return NullLLM()

@@ -144,12 +144,12 @@ class LLMCall:
         self._run = run
 
     def record(self, text: str, response: Any = None) -> None:
-        """Attaches the completion and whatever counts the provider reported.
+        """Attaches the completion and whatever counts came back with it.
 
-        Ollama returns `prompt_eval_count` and `eval_count` on the response, plus separate
-        `prompt_eval_duration` and `eval_duration` — so a trace can show prefill against decode,
-        which is the split that decides where a slow answer actually went. OpenAI reports counts
-        under `usage` and no durations, so the timing metadata is simply absent there.
+        Counts arrive under `usage`, and only when they were asked for: the streaming path sets
+        `stream_options={"include_usage": True}` to get a final chunk carrying them. A response
+        without them records the text alone rather than recording zeros, so an absent count reads as
+        "not reported" instead of as a free call.
         """
         if self._run is None:
             return
@@ -163,9 +163,6 @@ class LLMCall:
             outputs["usage_metadata"] = counts
         try:
             self._run.outputs = outputs
-            timings = _timings(response)
-            if timings:
-                self._run.extra.setdefault("metadata", {}).update(timings)
             cached = _cached_tokens(response)
             if cached:
                 self._run.extra.setdefault("metadata", {}).update(cached)
@@ -174,25 +171,23 @@ class LLMCall:
 
 
 def _usage(response: Any) -> dict[str, int]:
-    """Token counts, from whichever provider shape the response happens to be.
+    """Token counts, normalised to the three keys LangSmith renders and costs.
 
-    Ollama puts them on the response itself; OpenAI nests them under `usage` with different names.
-    Both are normalised to the same three keys so LangSmith renders and costs them identically.
+    Read defensively rather than by attribute access because `record` is handed whatever the call
+    site happened to get back, including None when a stream broke before the usage chunk arrived.
     """
-    prompt = getattr(response, "prompt_eval_count", None)
-    completion = getattr(response, "eval_count", None)
+    usage = getattr(response, "usage", None)
+    if usage is None:
+        return {}
 
-    if prompt is None and completion is None:
-        usage = getattr(response, "usage", None)
-        if usage is not None:
-            # input_tokens/output_tokens are accepted too, so this survives a move to the
-            # Responses API without another branch.
-            prompt = getattr(usage, "prompt_tokens", None)
-            if prompt is None:
-                prompt = getattr(usage, "input_tokens", None)
-            completion = getattr(usage, "completion_tokens", None)
-            if completion is None:
-                completion = getattr(usage, "output_tokens", None)
+    # input_tokens/output_tokens are accepted too, so this survives a move to the Responses API
+    # without another branch.
+    prompt = getattr(usage, "prompt_tokens", None)
+    if prompt is None:
+        prompt = getattr(usage, "input_tokens", None)
+    completion = getattr(usage, "completion_tokens", None)
+    if completion is None:
+        completion = getattr(usage, "output_tokens", None)
 
     if prompt is None and completion is None:
         return {}
@@ -216,28 +211,13 @@ def _cached_tokens(response: Any) -> dict[str, int]:
     return {"cached_prompt_tokens": int(cached)} if cached else {}
 
 
-def _timings(response: Any) -> dict[str, float]:
-    """Ollama reports durations in nanoseconds; traces are easier to read in seconds.
-
-    Ollama only — OpenAI reports no durations, so every getattr misses and this returns {}. The
-    absence is by design, not a gap.
-    """
-    fields = ("total_duration", "load_duration", "prompt_eval_duration", "eval_duration")
-    out = {}
-    for field in fields:
-        value = getattr(response, field, None)
-        if value:
-            out[f"{field}_s"] = round(int(value) / 1e9, 3)
-    return out
-
-
 @contextmanager
 def llm_span(
     name: str,
     model: str,
     messages: list[dict],
     *,
-    provider: str = "ollama",
+    provider: str,
     **metadata: Any,
 ) -> Iterator[LLMCall]:
     """A span for one model call, in the shape LangSmith renders as a chat run.
@@ -248,8 +228,9 @@ def llm_span(
     `provider` is an explicit parameter rather than something a caller sneaks in through
     **metadata. That would work — metadata is merged last — but "pass ls_provider to defeat the
     default" is a trick the next reader has to reverse-engineer, and this metadata is a contract
-    with LangSmith rather than free-form annotation. Defaults to ollama so existing call sites
-    stay as they are.
+    with LangSmith rather than free-form annotation. Required rather than defaulted for the same
+    reason: a span that names the wrong provider costs the trace its meaning, and there is no value
+    a wrong caller would be right about by accident.
     """
     if not is_enabled():
         yield LLMCall()

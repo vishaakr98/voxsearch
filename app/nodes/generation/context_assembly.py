@@ -70,12 +70,14 @@ def audio_reference(chunk: dict[str, Any]) -> dict[str, Any]:
 
 
 def make_context_assembly(count_tokens):
-    """count_tokens is injected because no exact Llama tokenizer is available locally.
+    """count_tokens is injected rather than imported, and it is an estimate rather than the count.
 
-    Ollama exposes no tokenize endpoint and Llama 3's tokenizer is gated on Hugging Face, so
-    the caller supplies an estimator. MiniLM's WordPiece (30k vocab) fragments English more
-    than Llama 3's BPE (128k vocab), so its count is a usable upper bound — trimming early is
-    safe, overflowing is not.
+    The caller supplies the embedder's tokenizer, already loaded for embedding. MiniLM's WordPiece
+    (30k vocab) fragments English more than the BPE the answering model uses (~100k+), so its count
+    runs high — which is the safe direction, because trimming early is safe and overflowing is not.
+
+    Injected rather than reached for so this node can be tested against a counting function of one
+    line, and so the budget arithmetic is not coupled to whichever tokenizer happens to be loaded.
     """
 
     def context_assembly(state: QueryState) -> dict:

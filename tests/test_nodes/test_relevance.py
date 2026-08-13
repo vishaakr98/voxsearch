@@ -1,6 +1,6 @@
 import pytest
 
-from app.graphs.states import new_query_state
+from app.state.query_state import new_query_state
 from app.nodes.retrieval.relevance_score import (
     LABEL_SCORES,
     ChunkVerdict,

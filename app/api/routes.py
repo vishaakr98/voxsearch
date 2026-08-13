@@ -28,7 +28,7 @@ from app.api.models import (
     UploadResponse,
 )
 from app.nodes.chunking.chapter_detect import detect_chapters
-from app.graphs.states import new_query_state
+from app.state.query_state import new_query_state
 from app.nodes.generation.self_check import citations
 from app.services.ingestion import IngestionError, ingest_book
 from app.services.job_service import JobRecord

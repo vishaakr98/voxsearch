@@ -1,6 +1,6 @@
 import pytest
 
-from app.graphs.states import new_query_state
+from app.state.query_state import new_query_state
 from app.nodes.retrieval.faiss_search import make_faiss_search
 from app.nodes.retrieval.query_analysis import (
     ANALYTICAL,

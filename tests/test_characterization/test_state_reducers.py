@@ -1,9 +1,9 @@
 """The two accumulating reducers, and why separating the class from its import breaks them.
 
-`app/graphs/states.py:1` is `from __future__ import annotations`, so every annotation on
+`app/state/query_state.py:1` is `from __future__ import annotations`, so every annotation on
 `QueryState` is a *string* at runtime. LangGraph resolves `Annotated[list[str], operator.add]`
 by calling `get_type_hints` against the defining module's globals — which is where `operator`
-happens to be imported (`states.py:3`).
+happens to be imported (`query_state.py:3`).
 
 The failure mode this guards is specific and silent: move `QueryState` to a module that does not
 import `operator` under that name, or split the reducers into a helper module, and
@@ -22,7 +22,7 @@ from typing import get_type_hints
 
 from langgraph.graph import END, START, StateGraph
 
-from app.graphs.states import QueryState, new_query_state
+from app.state.query_state import QueryState, new_query_state
 
 ACCUMULATING = ("errors", "requery_history")
 
@@ -30,7 +30,7 @@ ACCUMULATING = ("errors", "requery_history")
 def test_operator_is_resolvable_from_the_module_that_defines_the_state():
     """The precondition. If this fails, `get_type_hints` cannot see `operator.add` and everything
     below is meaningless."""
-    import app.graphs.states as states
+    import app.state.query_state as states
 
     assert states.__dict__.get("operator") is operator
     assert get_type_hints(QueryState, include_extras=True)

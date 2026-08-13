@@ -5,7 +5,7 @@ from typing import Any, Literal, Sequence
 from pydantic import BaseModel, Field
 
 from app.settings import get_settings
-from app.graphs.states import QueryState
+from app.state.query_state import QueryState
 from app.models.llm import LLM
 
 Label = Literal["answers", "context", "tangential", "irrelevant"]

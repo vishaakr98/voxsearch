@@ -1,6 +1,6 @@
 import pytest
 
-from app.graphs.states import new_query_state
+from app.state.query_state import new_query_state
 from app.nodes.generation.self_check import (
     ClaimCheck,
     GroundingReport,

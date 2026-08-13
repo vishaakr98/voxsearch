@@ -15,7 +15,7 @@ index and a stub encoder — no network, no model download, no file written.
 
 import pytest
 
-from app.graphs.states import new_query_state
+from app.state.query_state import new_query_state
 from app.models.llm import NullLLM
 from tests.test_characterization.conftest import STUB_CHUNKS
 
@@ -164,7 +164,7 @@ def test_every_registered_node_is_callable_and_returns_these_keys(node, stub_gra
     assert set(update) == NODE_OUTPUT_KEYS[node]
     assert set(update) <= set(
         __import__("typing").get_type_hints(
-            __import__("app.graphs.states", fromlist=["QueryState"]).QueryState
+            __import__("app.state.query_state", fromlist=["QueryState"]).QueryState
         )
     ), f"{node} writes a key QueryState does not declare"
 

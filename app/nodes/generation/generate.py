@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from app.graphs.states import QueryState
+from app.state.query_state import QueryState
 from app.nodes.generation.context_assembly import header
 from app.models.llm import LLM
 

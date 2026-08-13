@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import asdict
 from typing import Any
 
-from app.graphs.states import QueryState
+from app.state.query_state import QueryState
 from app.models.embeddings import Embedder
 from app.nodes.retrieval.query_analysis import DEFAULT_TOP_K
 from app.nodes.retrieval.spoiler_filter import IndexProvider

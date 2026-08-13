@@ -14,7 +14,7 @@ the three nodes being lifted out of query_graph.py.
 import pytest
 
 from app.graphs.query_graph import DISCLAIMER, NO_CONTENT_MESSAGE, build_query_graph
-from app.graphs.states import new_query_state
+from app.state.query_state import new_query_state
 from app.nodes.generation.generate import UNAVAILABLE_NOTICE
 
 # Every key present in the final state of the degraded (NullLLM) path, and nothing else.

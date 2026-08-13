@@ -13,7 +13,7 @@ from app.graphs.query_graph import (
     route_on_context,
     route_on_retrieval,
 )
-from app.graphs.states import QueryState, new_query_state
+from app.state.query_state import QueryState, new_query_state
 from app.nodes.generation.generate import UNAVAILABLE_NOTICE
 
 

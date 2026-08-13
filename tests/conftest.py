@@ -145,7 +145,7 @@ def classify_like_the_rules(prompt: str):
     competent model across every query a test throws at it — a summary question still widens top_k,
     a factual one still narrows it — so tests assert on the pipeline rather than on a canned answer.
     """
-    from app.graphs.states import new_query_state
+    from app.state.query_state import new_query_state
     from app.nodes.retrieval.query_analysis import QueryClassification, analyse_query
 
     question = prompt.split("Question:", 1)[-1].strip()

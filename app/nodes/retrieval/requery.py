@@ -3,7 +3,7 @@ from __future__ import annotations
 from pydantic import BaseModel, Field
 
 from app.settings import get_settings
-from app.graphs.states import QueryState
+from app.state.query_state import QueryState
 from app.nodes.retrieval.query_analysis import DEFAULT_TOP_K
 from app.models.llm import LLM
 

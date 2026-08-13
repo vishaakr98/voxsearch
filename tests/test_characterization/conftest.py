@@ -19,7 +19,7 @@ import numpy as np
 import pytest
 
 from app.schemas import Chunk
-from app.services.faiss_service import build_index
+from app.retrievers.faiss_index import build_index
 
 # Every setting that changes what a node returns. Values are today's effective values with a
 # clean environment: config.py defaults, except the two `.env` already turns on, which are pinned

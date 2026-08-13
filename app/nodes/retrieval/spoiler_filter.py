@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Callable
 
 from app.graphs.states import QueryState
-from app.services.faiss_service import BookIndex
+from app.retrievers.faiss_index import BookIndex
 
 IndexProvider = Callable[[str], BookIndex]
 

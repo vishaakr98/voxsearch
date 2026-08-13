@@ -15,7 +15,7 @@ from app.models.embeddings import Embedder
 from app.nodes.transcription.transcribe import WhisperTranscriber
 from app.nodes.transcription.validate import QualityReport, assess
 from app import observability as tracing
-from app.services.faiss_service import BookIndex, build_index, save_index
+from app.retrievers.faiss_index import BookIndex, build_index, save_index
 from app.services.metadata_service import MetadataStore
 
 logger = logging.getLogger(__name__)

@@ -12,7 +12,7 @@ from app.nodes.chunking.chapter_detect import (
 )
 from app.nodes.transcription.transcribe import TranscribedSegment, Transcript, WhisperTranscriber
 from app.nodes.transcription.validate import assess, repeated_phrases
-from app.services.faiss_service import assert_retrieval_order
+from app.retrievers.faiss_index import assert_retrieval_order
 
 REFERENCE = (
     "The lighthouse at Kessel Point had stood for ninety years before anyone thought to name it. "

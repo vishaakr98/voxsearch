@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from app.schemas import Chunk
-from app.services.faiss_service import (
+from app.retrievers.faiss_index import (
     METADATA_FILENAME,
     assert_retrieval_order,
     build_index,

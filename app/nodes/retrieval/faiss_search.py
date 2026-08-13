@@ -7,7 +7,7 @@ from app.graphs.states import QueryState
 from app.models.embeddings import Embedder
 from app.nodes.retrieval.query_analysis import DEFAULT_TOP_K
 from app.nodes.retrieval.spoiler_filter import IndexProvider
-from app.services.faiss_service import SearchHit
+from app.retrievers.faiss_index import SearchHit
 
 
 def make_faiss_search(embedder: Embedder, index_provider: IndexProvider):

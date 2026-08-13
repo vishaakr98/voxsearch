@@ -1,8 +1,8 @@
 import pytest
 
-from evaluation.dataset import DATASET_DIR, AnswerSpan, EvalDataset, EvalQuestion, load_dataset
-from evaluation.runner import CUTOFFS, EvalConfig, run_eval
-from evaluation.sweep import format_failures, format_table, grid
+from evals.dataset import DATASET_DIR, AnswerSpan, EvalDataset, EvalQuestion, load_dataset
+from evals.runner import CUTOFFS, EvalConfig, run_eval
+from evals.sweep import format_failures, format_table, grid
 
 
 @pytest.fixture(scope="module")
@@ -113,7 +113,7 @@ def test_grid_can_expand_the_rerank_axis():
 
 
 def test_pairing_matches_each_arm_to_its_twin(kessel_segments, dataset, embedder, scripted_llm):
-    from evaluation.sweep import pair_by
+    from evals.sweep import pair_by
 
     configs = grid(chunk_size=[64], overlap_ratio=[0.2], rerank=[False, True])
     results = [run_eval(kessel_segments, dataset, c, embedder, llm=scripted_llm) for c in configs]
@@ -126,7 +126,7 @@ def test_pairing_matches_each_arm_to_its_twin(kessel_segments, dataset, embedder
 
 
 def test_ablation_report_states_both_benefit_and_cost(kessel_segments, dataset, embedder, scripted_llm):
-    from evaluation.sweep import format_ablation
+    from evals.sweep import format_ablation
 
     baseline = run_eval(kessel_segments, dataset, EvalConfig(chunk_size=64), embedder)
     treatment = run_eval(

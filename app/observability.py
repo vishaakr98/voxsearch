@@ -11,7 +11,7 @@ is off rather than merely left alone.
 
 **Tracing never breaks a query.** The same rule the LLM layer holds itself to. An unreachable
 endpoint, a missing key, a rejected payload: one warning, and the answer still goes out. This
-follows `evaluation/tracking.py`, which has taken the same position on MLflow since it was written.
+follows `evals/tracking.py`, which has taken the same position on MLflow since it was written.
 """
 
 from __future__ import annotations

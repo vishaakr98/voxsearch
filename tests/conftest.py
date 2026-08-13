@@ -23,7 +23,7 @@ def never_call_anyone_from_the_test_suite():
     Observed doing exactly that, against a live endpoint, before this existed.
 
     The same hazard now has a bill attached. `get_llm()` is reachable from `Services.create()` and
-    from `evaluation/sweep.py`, and reads the same `.env`, so a real `OPENAI_API_KEY` would make the
+    from `evals/sweep.py`, and reads the same `.env`, so a real `OPENAI_API_KEY` would make the
     suite spend money. Pinning the provider to "none" is what that setting exists for; the key is
     cleared as well so nothing can infer a provider from its presence.
 

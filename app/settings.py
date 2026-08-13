@@ -59,7 +59,7 @@ class Settings(BaseSettings):
     whisper_fast_batch_size: int = 8
     # Beam width. Measured on a full LibriVox chapter, greedy decoding runs 1.47x faster and
     # changes ~4% of transcribed words; whether those words are better or worse is what
-    # `evaluation.bench_transcription wer` exists to answer. Left at Whisper's default until it
+    # `evals.bench_transcription wer` exists to answer. Left at Whisper's default until it
     # does — a 1.5x speedup is not worth an unmeasured accuracy regression.
     whisper_beam_size: int = 5
     # Empty auto-detects, which costs one encoder pass per file. Naming the language skips it, and
@@ -145,7 +145,7 @@ class Settings(BaseSettings):
     # labelled a chunk with 0.126 cosine similarity as directly answering the question. A frontier
     # judge is the thing that failure was waiting for.
     #
-    # Not yet re-measured: run `evaluation.sweep --ablate-rerank` against a real book. If hit@1 is
+    # Not yet re-measured: run `evals.sweep --ablate-rerank` against a real book. If hit@1 is
     # still lower with this on, turn it back off. The reason it was ever off was measurement.
     enable_reranking: bool = True
     relevance_threshold: float = 0.4

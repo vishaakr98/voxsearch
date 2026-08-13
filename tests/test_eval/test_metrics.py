@@ -6,7 +6,7 @@ itself, so each value here is worked out by hand rather than by running the code
 
 import pytest
 
-from evaluation import metrics
+from evals import metrics
 
 
 def test_hit_at_k_is_presence_not_count():

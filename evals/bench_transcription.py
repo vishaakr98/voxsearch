@@ -11,9 +11,9 @@ only figure worth tuning against, and the per-file curve is what shows the throt
 is not better if those words are wrong, and nothing in the repo says which. Synthesising audio
 from text already in the repo gives an exact reference, so WER is computable without a corpus.
 
-    python -m evaluation.bench_transcription sustained data/uploads/the-odyssey-787c7884
-    python -m evaluation.bench_transcription wer
-    python -m evaluation.bench_transcription configs <audio-file>
+    python -m evals.bench_transcription sustained data/uploads/the-odyssey-787c7884
+    python -m evals.bench_transcription wer
+    python -m evals.bench_transcription configs <audio-file>
 """
 
 from __future__ import annotations

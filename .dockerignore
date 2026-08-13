@@ -23,6 +23,6 @@ mlflow.db
 *.sqlite
 
 tests
-evaluation
+evals
 frontend
 README.md

@@ -12,8 +12,8 @@ from app.nodes.retrieval.query_analysis import analyse_query, make_query_analysi
 from app.nodes.retrieval.relevance_score import make_relevance_score
 from app.retrievers.faiss_index import build_index
 from app.models.llm import LLM
-from evaluation import metrics
-from evaluation.dataset import EvalDataset, EvalQuestion, count_relevant, is_relevant
+from evals import metrics
+from evals.dataset import EvalDataset, EvalQuestion, count_relevant, is_relevant
 
 CUTOFFS = (1, 3, 5, 10)
 RETRIEVE_DEPTH = 10

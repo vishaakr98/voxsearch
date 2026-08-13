@@ -178,7 +178,7 @@ app/
     routes.py                     endpoints
     deps.py                       service container, index cache
   main.py                         app factory and lifespan
-evaluation/
+evals/
   metrics.py                      hit@k, recall@k, MRR, nDCG, random baseline
   dataset.py                      time-anchored ground truth and validation
   runner.py                       one configuration -> one result
@@ -435,7 +435,7 @@ converted back to file-relative before seeking.
 ## Tracking experiments
 
 ```bash
-python -m evaluation.sweep --chunk-sizes 64,128,192 --track
+python -m evals.sweep --chunk-sizes 64,128,192 --track
 mlflow ui --port 5001
 ```
 
@@ -684,9 +684,9 @@ spends nothing, and makes no network call.
 ### Evaluating retrieval
 
 ```bash
-python -m evaluation.sweep --chunk-sizes 128,192,254 --failures
-python -m evaluation.sweep --chunk-sizes 64 --ablate-rerank      # needs a configured provider
-python -m evaluation.sweep --chunk-sizes 64 --ablate-analysis    # needs a configured provider
+python -m evals.sweep --chunk-sizes 128,192,254 --failures
+python -m evals.sweep --chunk-sizes 64 --ablate-rerank      # needs a configured provider
+python -m evals.sweep --chunk-sizes 64 --ablate-analysis    # needs a configured provider
 ```
 
 The ablation flags run each configuration with and without a component, holding everything else

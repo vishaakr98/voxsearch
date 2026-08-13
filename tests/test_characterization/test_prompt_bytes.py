@@ -1,6 +1,6 @@
 """The five system prompts, pinned byte for byte against an independent copy.
 
-**Why this is the cheapest gate in the restructure.** Every measured number in `evaluation/` —
+**Why this is the cheapest gate in the restructure.** Every measured number in `evals/` —
 hit@1, MRR, the reranking ablation, the classifier comparison — was taken against these exact
 strings. A stray newline, a lost blank line or a reflowed paragraph silently invalidates all of
 them, and nothing else in the suite would notice. Moving a prompt to a `.md` file is provably

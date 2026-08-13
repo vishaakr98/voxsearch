@@ -9,8 +9,8 @@ from typing import Iterable, Sequence
 from app.schemas import Segment
 from app.models.embeddings import Embedder
 from app.models.llm import LLM, get_llm
-from evaluation.dataset import DATASET_DIR, EvalDataset, load_dataset, validate_dataset
-from evaluation.runner import EvalConfig, EvalResult, run_eval
+from evals.dataset import DATASET_DIR, EvalDataset, load_dataset, validate_dataset
+from evals.runner import EvalConfig, EvalResult, run_eval
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -221,7 +221,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(format_misclassifications(results[0]))
 
     if args.track is not None:
-        from evaluation.tracking import EXPERIMENT, log_results
+        from evals.tracking import EXPERIMENT, log_results
 
         logged = log_results(results, args.track or None)
         if logged:

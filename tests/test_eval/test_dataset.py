@@ -1,7 +1,7 @@
 import pytest
 
 from app.schemas import Chunk
-from evaluation.dataset import (
+from evals.dataset import (
     DATASET_DIR,
     AnswerSpan,
     EvalDataset,

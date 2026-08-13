@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from typing import Sequence
 
-from evaluation.runner import EvalResult
+from evals.runner import EvalResult
 
 logger = logging.getLogger(__name__)
 

@@ -4,24 +4,24 @@ Agentic RAG engine for audio content. Give it audio files and it transcribes, in
 answers natural-language questions about them, with citations back to the exact chapter and
 timestamp.
 
-Transcription, embedding and retrieval all run on your machine. Answering does not, by default —
-it uses OpenAI. Three things send data off the machine:
+Transcription, embedding and retrieval all run on your machine. Answering does not — it uses
+OpenAI. Three things send data off the machine:
 
 - **The language model**, on by default. Every question sends the question itself and verbatim
-  transcript excerpts to OpenAI, and every question costs money. This is the default because a
-  local 8B model was measured as the weak link in two specific stages — see
-  [Cost and privacy of the hosted provider](#cost-and-privacy-of-the-hosted-provider). Set
-  `VOXSEARCH_LLM_PROVIDER=ollama` for a fully local pipeline, or `none` to return retrieved
-  passages with no model at all.
+  transcript excerpts to OpenAI, and every question costs money. OpenAI is the only provider — a
+  local 8B model was measured as the weak link in two specific stages, and the local path was
+  removed rather than kept as an unexercised alternative. See
+  [Cost and privacy of the language model](#cost-and-privacy-of-the-language-model).
 - **Model loading** contacts Hugging Face to revalidate its cache. Set
   `VOXSEARCH_OFFLINE_MODELS=true` once models are cached to load from disk only.
 - **Tracing**, if you turn it on. `VOXSEARCH_ENABLE_TRACING=true` sends prompts, answers and
   request metadata to LangSmith — and prompts contain transcript excerpts, so that is the
   listener's audio leaving the machine. Off by default; see [Tracing](#tracing).
 
-With `VOXSEARCH_LLM_PROVIDER=ollama` and `VOXSEARCH_OFFLINE_MODELS=true`, nothing leaves the
-machine and there is no per-query cost. That path is retained and selectable, but it is no longer
-what runs out of the box.
+There is no fully-local configuration that still answers in prose. `VOXSEARCH_LLM_PROVIDER=none`
+plus `VOXSEARCH_OFFLINE_MODELS=true` keeps everything on the machine at zero per-query cost, but
+what comes back is the retrieved passages rather than a written answer. Transcription, embedding and
+retrieval are local in every configuration; generation is not.
 
 **Work in progress.** The pipeline works end to end: upload audio in the browser, watch it
 transcribe, ask questions, and play back the passages an answer cites. The Docker setup is written
@@ -48,8 +48,7 @@ than earned.
 | Component | Tool | State |
 |---|---|---|
 | Orchestration | LangGraph (stateful graphs, conditional routing) | in use |
-| LLM | OpenAI (default) — one model for answers, a cheaper one for judging | in use |
-| LLM (local alternative) | Ollama — Llama 3 | retained, selectable, no longer exercised |
+| LLM | OpenAI — one model for answers, a cheaper one for judging | in use |
 | Embeddings | Sentence-Transformers (`all-MiniLM-L6-v2`, 384-dim) | in use |
 | Vector search | FAISS (`IndexFlatIP`, exact) | in use |
 | Transcription | Faster-Whisper (CTranslate2, int8 on CPU) | in use |
@@ -123,12 +122,12 @@ question -> classify -> spoiler filter -> FAISS search -> [score relevance] -<> 
 Query classification decides type (factual / analytical / summary / specific) and scope, which
 sets `top_k` — 3 for a narrow factual lookup, up to 15 for a chapter summary. Two implementations
 exist: a rule-based classifier that scores 0.92 on the eval set for free, and an LLM one that is on
-by default with a hosted provider. The rules remain the fallback whenever the model is unavailable
+by default. The rules remain the fallback whenever the model is unavailable
 or its reply cannot be parsed, so a confused model degrades to a known-good baseline rather than to
 nothing.
 
-`[score relevance]` judges each retrieved passage and drops the weak ones. It is on with a hosted
-provider and was **measured as harmful with a local 8B model** — see
+`[score relevance]` judges each retrieved passage and drops the weak ones. It is on, and was
+**measured as harmful with a local 8B model** — see
 [Notable design decisions](#notable-design-decisions). Its verdicts must carry a verbatim quote,
 which is checked against the passage in code, so an unevidenced claim is demoted regardless of how
 strong the model is.
@@ -170,7 +169,7 @@ app/
       self_check.py               citation, spoiler, coverage, grounding checks
   services/
     faiss_service.py              index build, persistence, range-filtered search
-    llm_service.py                OpenAI and Ollama clients, strict-schema transform, NullLLM
+    llm_service.py                OpenAI client, strict-schema transform, NullLLM
     metadata_service.py           SQLite books and chunks
     job_service.py                background job status
     ingestion.py                  audio -> indexed book
@@ -196,7 +195,7 @@ scripts/
   start.sh                        bring the stack up; idempotent
   stop.sh                         take it down
   restart.sh                      reload code into a running stack
-tests/                            305 tests, no language model required
+tests/                            382 tests, no language model required
 ```
 
 Not yet present: entity extraction, embedding quality gates, and cross-model transcription retry.
@@ -221,18 +220,15 @@ System dependencies:
 
 ```bash
 brew install ffmpeg        # required, audio decoding
-brew install ollama        # only for VOXSEARCH_LLM_PROVIDER=ollama
-ollama pull llama3
 ```
 
 Answering needs an `OPENAI_API_KEY` in `.env` — see [Configuration](#configuration). Without a
-usable model, whichever provider is selected, the pipeline returns retrieved passages instead of a
-generated answer rather than failing, and the test suite runs unaffected either way (it pins
-`VOXSEARCH_LLM_PROVIDER=none` so it can never call out or spend anything).
+usable key the pipeline returns retrieved passages instead of a generated answer rather than
+failing, and the test suite runs unaffected either way (it pins `VOXSEARCH_LLM_PROVIDER=none` so it
+can never call out or spend anything).
 
 On Apple Silicon, run Whisper natively rather than in Docker — containers on macOS have no Metal
-access, so inference falls back to CPU. (This mattered more when Ollama ran locally; a hosted
-provider is unaffected.)
+access, so inference falls back to CPU.
 
 ### Configuration
 
@@ -242,7 +238,7 @@ All settings are environment-overridable with the `VOXSEARCH_` prefix, or via a 
 The language model, at minimum:
 
 ```bash
-VOXSEARCH_LLM_PROVIDER=openai         # openai (default) | ollama | none
+VOXSEARCH_LLM_PROVIDER=openai         # openai (default) | none
 OPENAI_API_KEY=sk-...                 # not VOXSEARCH_-prefixed: the SDK's own name
 VOXSEARCH_OPENAI_MODEL=gpt-4o         # writes answers
 VOXSEARCH_OPENAI_JUDGE_MODEL=gpt-4o-mini   # the four judging stages
@@ -266,10 +262,10 @@ VOXSEARCH_SILENCE_GAP_SECONDS=2.0
 VOXSEARCH_EMBEDDING_MODEL=all-MiniLM-L6-v2
 VOXSEARCH_WHISPER_BATCH_SIZE=0        # >0 switches to batched decoding
 VOXSEARCH_WHISPER_VAD_FILTER=true
-VOXSEARCH_LLM_CONTEXT_TOKENS=8192     # prompt budget for every provider, and a spend cap
+VOXSEARCH_LLM_CONTEXT_TOKENS=8192     # prompt budget, and a spend cap
 ```
 
-### Cost and privacy of the hosted provider
+### Cost and privacy of the language model
 
 Worth reading before the first bill rather than after it.
 
@@ -292,13 +288,13 @@ Three ways to cut that, in descending effect:
 | `VOXSEARCH_MAX_ANSWER_RETRIES=1` | Halves the worst case, since each retry regenerates *and* re-audits |
 | `VOXSEARCH_ENABLE_LLM_QUERY_ANALYSIS=false` | Falls back to regexes that scored the same for free |
 
-`VOXSEARCH_LLM_CONTEXT_TOKENS` is the prompt budget for both providers and therefore also a spend
+`VOXSEARCH_LLM_CONTEXT_TOKENS` is the prompt budget and therefore also a spend
 cap. It is left at 8192 deliberately: raising it to a large context window would let each question
 send an order of magnitude more paid tokens, and would invalidate every measurement in this README,
 all of which were taken at 8192.
 
-If cost or privacy is the deciding factor, `VOXSEARCH_LLM_PROVIDER=ollama` restores a fully local
-pipeline and `none` returns retrieved passages with no model at all.
+If cost or privacy is the deciding factor, `VOXSEARCH_LLM_PROVIDER=none` returns retrieved passages
+with no model call at all. There is no local model to fall back to.
 
 Batched decoding takes its clip timestamps from the VAD filter and refuses audio longer than
 30 seconds without them, so `VOXSEARCH_WHISPER_BATCH_SIZE>0` with `VOXSEARCH_WHISPER_VAD_FILTER=false`
@@ -331,20 +327,9 @@ non-interactive shell refuses rather than deciding on its own. This applies to `
 which replaces an API that fails its health probe — and a probe can time out on an API that is
 merely busy transcribing.
 
-Ollama is **no longer started by these scripts at all**, since the default provider is hosted and
-keeping an 8B model resident is the load this avoids. Both call sites are commented out rather than
-deleted, so restoring it is uncommenting two lines in `scripts/start.sh`. To stop one that is
-already running — and stop launchd bringing it back:
-
-```bash
-scripts/stop.sh --with-ollama     # stop it now
-brew services stop ollama         # and keep it stopped across reboots
-```
-
-It was already outside the managed set: it is a shared, launchd-managed daemon holding
-gigabytes of weights, not an instance of this project. It is touched only when named or when
-`--with-ollama` is given, goes through `brew services` where brew owns it, and is signalled only
-after its command name is confirmed — holding port 11434 is not on its own enough to be killed.
+The managed set is `api frontend mlflow`. An earlier version of this project also knew how to start
+and stop a local Ollama daemon; that went with the provider. A daemon left over from then is not
+touched by these scripts and can be stopped with `brew services stop ollama`.
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -514,9 +499,8 @@ the query is served regardless — verified by pointing it at a closed port.
 docker compose up -d
 ```
 
-Brings up the API (8001), the interface (8501), and MLflow (5001) — the Ollama service is commented
-out, and the API's dependency on it with it. `OPENAI_API_KEY` is passed through from the host
-rather than written into the file. Models are cached
+Brings up the API (8001), the interface (8501), and MLflow (5001). `OPENAI_API_KEY` is passed
+through from the host rather than written into the file. Models are cached
 in a named volume so rebuilding after a code change does not re-download them, and torch is
 installed from the CPU-only index, which keeps roughly 2 GB of unusable CUDA libraries out of the
 image.
@@ -577,7 +561,7 @@ checked against the excerpt in code; an unquotable claim is demoted. Judgements 
 rather than numeric (`answers` / `context` / `tangential` / `irrelevant`) because models are
 poorly calibrated on continuous scales, and the label-to-score mapping stays auditable.
 
-**LLM re-ranking was measured as harmful with a local 8B model, and is on again with a hosted one —
+**LLM re-ranking was measured as harmful with a local 8B model, and is on again with a frontier one —
 which is a bet, not a finding.** Running the evaluation harness with and without it
 (`--ablate-rerank`), holding everything else fixed, made every metric worse: hit@1 0.75 → 0.50,
 MRR 0.88 → 0.61, and hit@5 1.00 → 0.75 — meaning the filter discarded the correct passage in a
@@ -585,8 +569,8 @@ quarter of questions — while adding 14.4 seconds per query. Precision fell too
 trading recall for precision.
 
 The diagnosis was specific: an 8B model labelled a passage with 0.126 cosine similarity as directly
-answering the question. A frontier judge is exactly what that failure was waiting for, so switching
-providers is a reason to re-enable it. But **the ablation has not been re-run**, and the failure mode
+answering the question. A frontier judge is exactly what that failure was waiting for, which is
+why it is on again. But **the ablation has not been re-run**, and the failure mode
 is silent — retrieval quietly gets worse while answers still read well. The command is one line and
 it is in [Evaluating retrieval](#evaluating-retrieval); until it has run, this is the one claim in
 this README resting on reasoning rather than measurement.
@@ -595,19 +579,20 @@ The same applies to LLM query classification, which tied the free regexes exactl
 same single miss) at +3.2s per query. That comparison was biased toward the rules — they were written
 after seeing the fixture — so it deserves re-running against phrasing they were not written for.
 
-**Every LLM stage fails open, and no provider falls back to another.** An unavailable or malformed
+**Every LLM stage fails open.** An unavailable or malformed
 judgement keeps all retrieved chunks rather than discarding them, and an unavailable generator returns
 the excerpts themselves. A broken model degrades the answer; it does not empty the context or fail the
 request. Nothing raises: a rate limit, an expired key and a refusal all produce the same "no model"
 result the nodes already handle.
 
-A provider is never silently swapped for a different one. An unusable OpenAI configuration degrades to
-returning passages rather than quietly billing — or loading — a backend nobody asked for. A status that
+An unusable configuration degrades to returning passages rather than quietly billing a model nobody
+asked for, and it is chosen explicitly rather than inferred from whether a key happens to be present.
+A status that
 cannot recover inside a request (401, 403, 404) marks the client unusable for the rest of the process,
 so the remaining stages of the same question stop paying for calls that cannot succeed and `/health`
 stops claiming to work.
 
-**Two providers, and the model split falls on a seam that already existed.** `complete()` has exactly
+**Two models, and the split falls on a seam that already existed.** `complete()` has exactly
 one caller — answer generation — and `structured()` has the other four. So one client holding two model
 names gives prose the stronger model and judging the cheaper one, with no change to any node, the
 graph, or the service container. OpenAI's strict schema mode needs every property required and no
@@ -658,9 +643,9 @@ Under active development.
 | Retrieval evaluation harness, with ablation support | Implemented; needs a book-length corpus to give trustworthy absolute scores |
 | Context assembly and answer generation | Implemented |
 | Requery loop with retry cap | Implemented |
-| LLM relevance re-ranking | Implemented and **on with a hosted provider** — measured harmful with a local 8B model, not yet re-measured |
+| LLM relevance re-ranking | Implemented and **on** — measured harmful with a local 8B model, not yet re-measured against the current one |
 | Self-check and answer-quality retry loop | Implemented |
-| LLM query classification | Implemented and **on with a hosted provider** — tied the rule-based baseline at +3.2s, not yet re-measured |
+| LLM query classification | Implemented and **on** — tied the rule-based baseline at +3.2s with a local 8B model, not yet re-measured |
 | Rule-based query classification | Implemented |
 | REST API, SQLite metadata, background job tracking | Implemented |
 | Audio transcription with quality gate | Implemented |
@@ -686,14 +671,14 @@ them.
 .venv/bin/python -m pytest tests/ -q
 ```
 
-284 tests, about eleven seconds, **no language model required**. Tests run against
+382 tests, about fifteen seconds, **no language model required**. Tests run against
 `data/fixtures/kessel_point.json`, a synthetic three-chapter transcript with known timestamps, so
 chunk boundaries, chapter isolation, and timestamp mapping can be asserted exactly without audio.
 
 Language-model stages are exercised through a scripted stand-in that returns canned output and
 records the prompts it was given — which is how a test can assert that the assembled context
-actually reached the model, rather than merely that an answer came back. Running the suite
-therefore needs no 4.7 GB download.
+actually reached the model, rather than merely that an answer came back. So the suite needs no key,
+spends nothing, and makes no network call.
 
 ### Evaluating retrieval
 

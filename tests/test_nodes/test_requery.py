@@ -1,6 +1,6 @@
 from app.graphs.states import new_query_state
 from app.nodes.retrieval.requery import RewrittenQuery, make_requery
-from app.services.llm_service import NullLLM
+from app.models.llm import NullLLM
 from tests.conftest import ScriptedLLM
 
 

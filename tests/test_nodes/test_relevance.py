@@ -8,7 +8,7 @@ from app.nodes.retrieval.relevance_score import (
     build_prompt,
     make_relevance_score,
 )
-from app.services.llm_service import NullLLM
+from app.models.llm import NullLLM
 from tests.conftest import ScriptedLLM, label_every_excerpt
 
 

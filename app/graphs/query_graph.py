@@ -13,7 +13,7 @@ from app.nodes.retrieval.query_analysis import make_query_analysis
 from app.nodes.retrieval.relevance_score import make_relevance_score
 from app.nodes.retrieval.requery import make_requery
 from app.nodes.retrieval.spoiler_filter import IndexProvider, make_spoiler_filter
-from app.services.llm_service import LLM, NullLLM
+from app.models.llm import LLM, NullLLM
 
 NO_CONTENT_MESSAGE = (
     "Nothing in the part of this book you have listened to so far covers that. "

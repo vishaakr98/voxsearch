@@ -16,7 +16,7 @@ from app.nodes.generation.generate import (
     build_prompt,
     make_generate,
 )
-from app.services.llm_service import NullLLM
+from app.models.llm import NullLLM
 
 
 def chunk(chapter, start, text, end=None):

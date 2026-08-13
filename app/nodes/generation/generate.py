@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from app.graphs.states import QueryState
 from app.nodes.generation.context_assembly import header
-from app.services.llm_service import LLM
+from app.models.llm import LLM
 
 SYSTEM_PROMPT = """You answer questions about audio content using only the excerpts provided.
 

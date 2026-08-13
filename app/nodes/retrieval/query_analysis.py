@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 
 from app.settings import get_settings
 from app.graphs.states import QueryState
-from app.services.llm_service import LLM
+from app.models.llm import LLM
 
 FACTUAL = "factual"
 ANALYTICAL = "analytical"

@@ -13,7 +13,7 @@ from app.nodes.generation.self_check import GroundingReport
 from app.nodes.retrieval.query_analysis import QueryClassification
 from app.nodes.retrieval.relevance_score import RelevanceVerdicts
 from app.nodes.retrieval.requery import RewrittenQuery
-from app.services.llm_service import strict_json_schema
+from app.models.llm import strict_json_schema
 
 # --------------------------------------------------------------------- strict schema transform
 
@@ -148,7 +148,7 @@ def test_all_four_real_schemas_satisfy_strict_mode(model):
 
 from types import SimpleNamespace
 
-from app.services.llm_service import OpenAILLM, streaming_to
+from app.models.llm import OpenAILLM, streaming_to
 
 
 class Status(Exception):
@@ -392,7 +392,7 @@ def test_a_stream_that_breaks_midway_keeps_what_arrived():
 def test_temperature_can_be_omitted_for_models_that_reject_it():
     from app.settings import Settings
 
-    import app.services.llm_service as module
+    import app.models.llm as module
 
     original = module.get_settings
     module.get_settings = lambda: Settings(_env_file=None, openai_send_temperature=False)
@@ -505,7 +505,7 @@ def dispatch(monkeypatch, **overrides):
     on the machine rather than the code.
     """
     from app.settings import Settings
-    import app.services.llm_service as module
+    import app.models.llm as module
 
     monkeypatch.setattr(module, "get_settings", lambda: Settings(_env_file=None, **overrides))
     return type(module.get_llm()).__name__
@@ -547,7 +547,7 @@ def test_a_provider_with_no_branch_degrades_instead_of_billing_openai(monkeypatc
     a key the operator set for openai against questions they routed elsewhere.
     """
     from app.settings import Settings
-    import app.services.llm_service as module
+    import app.models.llm as module
 
     # Proxies a real Settings for every other field so that a regression here fails on the
     # assertion — "OpenAILLM" != "NullLLM" — rather than on OpenAILLM's constructor tripping over a

@@ -147,7 +147,7 @@ def test_rules_used_when_llm_disabled():
 def test_falls_back_to_rules_when_the_model_fails():
     """A confused or unreachable model degrades to a classifier that scores 0.92, not to nothing."""
     from app.nodes.retrieval.query_analysis import make_query_analysis
-    from app.services.llm_service import NullLLM
+    from app.models.llm import NullLLM
 
     update = make_query_analysis(NullLLM(), enabled=True)(
         new_query_state("Summarise the whole book", "b")

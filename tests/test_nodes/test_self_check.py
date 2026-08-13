@@ -13,7 +13,7 @@ from app.nodes.generation.self_check import (
     looks_like_refusal,
     make_self_check,
 )
-from app.services.llm_service import NullLLM
+from app.models.llm import NullLLM
 from tests.conftest import ScriptedLLM
 
 

@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 from app.settings import get_settings
 from app.graphs.states import QueryState
 from app.nodes.retrieval.query_analysis import DEFAULT_TOP_K
-from app.services.llm_service import LLM
+from app.models.llm import LLM
 
 SYSTEM_PROMPT = """You rewrite a search query that failed to retrieve useful passages from an
 audio transcript.

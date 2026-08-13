@@ -16,7 +16,7 @@ index and a stub encoder — no network, no model download, no file written.
 import pytest
 
 from app.graphs.states import new_query_state
-from app.services.llm_service import NullLLM
+from app.models.llm import NullLLM
 from tests.test_characterization.conftest import STUB_CHUNKS
 
 # ------------------------------------------------------------------------------ the import half

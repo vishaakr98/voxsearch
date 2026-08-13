@@ -17,7 +17,7 @@ from app.services.ingestion import rebuild_index
 
 logger = logging.getLogger(__name__)
 from app.services.job_service import JobStore
-from app.services.llm_service import LLM, get_llm
+from app.models.llm import LLM, get_llm
 from app.services.metadata_service import MetadataStore
 
 SLUG = re.compile(r"[^a-z0-9]+")

@@ -10,7 +10,7 @@ from typing import Callable, Iterator, Protocol, TypeVar
 from pydantic import BaseModel, ValidationError
 
 from app.settings import get_settings
-from app.services import tracing
+from app import observability as tracing
 
 logger = logging.getLogger(__name__)
 

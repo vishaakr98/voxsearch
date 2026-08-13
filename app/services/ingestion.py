@@ -13,7 +13,7 @@ from app.nodes.chunking.chunk import Chunk, Chunker, Segment
 from app.nodes.embedding.embed import Embedder
 from app.nodes.transcription.transcribe import WhisperTranscriber
 from app.nodes.transcription.validate import QualityReport, assess
-from app.services import tracing
+from app import observability as tracing
 from app.services.faiss_service import BookIndex, build_index, save_index
 from app.services.metadata_service import MetadataStore
 

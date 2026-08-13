@@ -166,5 +166,5 @@ def test_the_app_side_closure_is_pinned_as_a_tripwire(closure):
         "app.services",
         "app.services.faiss_service",
         "app.services.llm_service",
-        "app.services.tracing",
+        "app.observability",
     }

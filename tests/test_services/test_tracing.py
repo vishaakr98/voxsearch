@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.settings import Settings
-from app.services import tracing
+from app import observability as tracing
 
 
 TRACING_ENV = (

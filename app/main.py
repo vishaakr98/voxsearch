@@ -8,7 +8,7 @@ from fastapi import FastAPI
 from app.api.deps import Services
 from app.api.routes import router
 from app.settings import Settings
-from app.services import tracing
+from app import observability as tracing
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 

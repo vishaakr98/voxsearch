@@ -32,7 +32,7 @@ from app.graphs.states import new_query_state
 from app.nodes.generation.self_check import citations
 from app.services.ingestion import IngestionError, ingest_book
 from app.services.job_service import JobRecord
-from app.services import tracing
+from app import observability as tracing
 from app.services.llm_service import streaming_to
 from app.services.metadata_service import BookRecord
 

@@ -13,7 +13,7 @@ def make_spoiler_filter(index_provider: IndexProvider):
 
     The result is a single cutoff rather than a predicate: chunks are stored in
     (chapter_id, start_time) order, so both spoiler dimensions select a prefix and the
-    stricter of the two wins. See app/services/faiss_service.py for the invariant.
+    stricter of the two wins. See app/retrievers/faiss_index.py for the invariant.
     """
 
     def spoiler_filter(state: QueryState) -> dict:

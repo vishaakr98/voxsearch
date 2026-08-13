@@ -234,7 +234,7 @@ def test_assemble_book_makes_timestamps_book_absolute():
 
 
 def test_assembled_book_satisfies_the_index_invariant():
-    """The real requirement: faiss_service rejects non-advancing timestamps, and per-file
+    """The real requirement: faiss_index rejects non-advancing timestamps, and per-file
     numbering starting at zero is exactly what it guards against."""
     parts = [
         BookPart(f"{i:02d}.mp3", transcript(segment(f"chapter {i}", 0.0, 20.0), duration=20.0), i)

@@ -38,7 +38,7 @@ class Transcript:
         """Converts to the Segment type the chunker consumes.
 
         `time_offset` exists for multi-file books: each file's timestamps restart at zero, but
-        the index requires book-absolute time (see faiss_service.assert_retrieval_order), so
+        the index requires book-absolute time (see faiss_index.assert_retrieval_order), so
         every file after the first must be shifted by the cumulative duration before it.
         """
         return [

@@ -28,7 +28,7 @@ DEGRADED_KEYS = {
     "top_k", "total_chunks", "until_chapter", "until_time_seconds",
 }
 
-# The three keys the answering path adds on top.
+# The two keys the answering path adds on top.
 ANSWERING_EXTRA_KEYS = {"check_feedback", "dropped_chunks"}
 
 CHUNK_KEYS = {
@@ -198,7 +198,7 @@ def test_the_spoiler_filter_narrows_retrieval_through_the_graph(stub_graph):
 # One test with a real LLM stand-in, reusing the `scripted_llm` fixture the suite already has
 # (tests/conftest.py:157) rather than rebuilding an identical ScriptedLLM by hand — that fixture
 # is function-scoped and needs no embedder, so there is no cost reason to avoid it here. Its
-# purpose is the key set: three keys only appear when a model answers.
+# purpose is the key set: two keys only appear when a model answers.
 
 
 def test_the_answering_path_adds_exactly_two_keys(stub_embedder, stub_provider, scripted_llm):

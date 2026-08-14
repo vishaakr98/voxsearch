@@ -10,8 +10,9 @@ The goldens below are literal, per-line, with explicit `\\n`. Not triple-quoted 
 strips trailing whitespace inside those just as happily as inside a `.md` file) and not
 generated (a golden built by calling the thing it guards proves nothing).
 
-Run this file BEFORE the extraction (C16): it passes against the current inline constants. Run
-it after: it must still pass. Any difference is the RED signal.
+The five prompts now live in `app/prompts/*.md` rather than as inline constants; this file is
+what proved that move byte-identical, and what continues to guard against a future edit
+changing one of them by accident. Any difference from the goldens below is the RED signal.
 
 C16 also adds the three file-on-disk and loader assertions below, deferred from C2 because
 `app/prompts/` did not exist yet on that tree — pinning a loader that had not been written would
@@ -225,7 +226,7 @@ def test_the_file_on_disk_is_the_golden_plus_one_trailing_newline(name):
 
 @pytest.mark.parametrize("name", sorted(FILE_STEMS))
 def test_load_returns_the_golden_exactly(name):
-    """The one test that would have caught the hazard this commit exists to avoid.
+    """The one test that catches the hazard a loader without `rstrip("\\n")` would introduce.
 
     `load()` reads a file that ends with a newline the golden does not have. If `rstrip("\\n")`
     were ever removed from `app/prompts/loader.py`, this fails immediately with a one-character

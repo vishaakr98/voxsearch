@@ -7,10 +7,10 @@ dependencies (torch, faster-whisper, ctranslate2) sits behind ingestion, and pul
 the request path that answers a question would be a real regression: heavier imports, slower cold
 starts, and a coupling that makes the two halves harder to move independently.
 
-C11-C12 create `app/ingest/` and move the ingestion-side modules into it. This test's job is to
-still be correctly wired *during* that move, not just before and after it — hence matching on
-substrings (`transcribe`, `chapter_detect`, ...) that survive a module being renamed or relocated,
-rather than on today's exact dotted paths.
+Ingestion now lives entirely under `app/ingest/`. This test matches on substrings (`transcribe`,
+`chapter_detect`, ...) that survive a module being renamed or relocated, rather than on today's
+exact dotted paths, so a future move of any of these modules does not also require editing this
+file.
 
 Run in a subprocess so the import closure is exactly what `import app.graphs.query_graph` pulls
 into a fresh interpreter — not whatever pytest, or an earlier test module, happened to import
@@ -32,8 +32,8 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 # below instead of only against the app.* closure.
 #
 # "transcri", not "transcribe": this concept has been named both ways in this repo — the leaf
-# module is transcribe.py, but until this commit its package was app.nodes.transcription, which
-# does not contain "transcribe" ("transcrib" vs "transcrip"), only the shorter prefix the two
+# module is transcribe.py, but its package used to be app.nodes.transcription, which does not
+# contain "transcribe" ("transcrib" vs "transcrip"), only the shorter prefix the two
 # words share. A future rename could again land on the noun rather than the verb; "transcri"
 # matches either spelling, "transcribe" alone would not. (Its current package, app.ingest, is
 # already covered by "ingest" below regardless of which spelling the leaf module uses.)
@@ -80,7 +80,7 @@ def closure() -> list[str]:
     per assertion.
 
     `timeout=300`, not a tighter number: measured 3.4-5.6s warm, but this is a contract test that
-    must gate the restructure's file-moving commits, and a `TimeoutExpired` on a cold-cache CI
+    must gate every future file-moving commit, and a `TimeoutExpired` on a cold-cache CI
     runner would be a false RED — the one failure mode this file must never produce.
     """
     result = subprocess.run(
@@ -138,10 +138,13 @@ def test_the_known_ingestion_modules_are_specifically_absent(closure):
 
 def test_the_app_side_closure_is_pinned_as_a_tripwire(closure):
     """Deliberately over-pinned, in the spirit of the rest of this gate: today's closure is
-    exactly these 28 app.* modules. A new one appearing here is not necessarily a bug — moving
-    files during the restructure changes this set on purpose — but it is exactly the kind of
-    silent addition (an accidental import creeping into the request path) this file exists to
-    surface, so a change is a prompt to look at the diff, not to bump the pin blindly.
+    exactly these 28 app.* modules. A red here is the tripwire doing its job, not a chore to
+    clear — read the diff before touching the pin. Two outcomes are legitimate: a module in the
+    closure was genuinely renamed or relocated, in which case substitute the one entry that
+    changed for its new dotted path (never remove an entry, never widen the set); or an import
+    crept into the request path that has no business being there, in which case the fix is in
+    the source, not in this file. Bumping the pin without reading the diff first defeats the
+    point of pinning it.
     """
     app_modules = {name for name in closure if name == "app" or name.startswith("app.")}
     assert app_modules == {

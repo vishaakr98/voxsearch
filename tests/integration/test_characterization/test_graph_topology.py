@@ -1,6 +1,6 @@
 """The wiring, pinned structurally.
 
-Nodes move to other modules during the restructure and get re-registered. Every behavioural test
+Nodes moved to other modules during this restructure and were re-registered. Every behavioural test
 in this suite would still pass if `bump_retry` were dropped from the regenerate branch, because
 the paths that reach it are conditional and most fixtures never take them. This file is the one
 that fails.
@@ -21,7 +21,7 @@ from langgraph.graph.state import CompiledStateGraph
 
 # Registration order, from app/graphs/query_graph.py:133-143. Order is not semantically
 # load-bearing — LangGraph dispatches on triggers, not registration sequence — but it is a free
-# diff-detector on the one block of code the restructure rewrites.
+# diff-detector on the one block of code the restructure rewrote.
 EXPECTED_NODES = [
     "analyse_query",
     "spoiler_filter",

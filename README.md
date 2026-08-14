@@ -145,39 +145,21 @@ up to twice, after which the answer is returned with a caveat rather than discar
 
 ```
 app/
-  config.py                       env-driven settings and thresholds
-  graphs/
-    states.py                     QueryState, with an accumulating errors reducer
-    query_graph.py                node wiring, routers, retry caps
-  nodes/
-    transcription/
-      transcribe.py               Faster-Whisper -> segments with confidence signals
-      validate.py                 confidence and repetition quality gate
-    chunking/
-      chunk.py                    token-aware chunking with timestamp mapping
-      chapter_detect.py           chapter numbering and book-absolute timestamps
-    embedding/embed.py            batched encoding, token-budget assertion
-    retrieval/
-      query_analysis.py           rule-based and LLM classification
-      spoiler_filter.py           listener progress -> index prefix cutoff
-      faiss_search.py             query embedding and filtered search
-      relevance_score.py          LLM re-ranking with quote verification
-      requery.py                  query rewriting for the retry loop
-    generation/
-      context_assembly.py         ordering, deduplication, budget trimming
-      generate.py                 answer generation with fallback
-      self_check.py               citation, spoiler, coverage, grounding checks
-  services/
-    faiss_service.py              index build, persistence, range-filtered search
-    llm_service.py                OpenAI client, strict-schema transform, NullLLM
-    metadata_service.py           SQLite books and chunks
-    job_service.py                background job status
-    ingestion.py                  audio -> indexed book
-  api/
-    models.py                     request and response schemas
-    routes.py                     endpoints
-    deps.py                       service container, index cache
-  main.py                         app factory and lifespan
+  settings.py                     pydantic-settings, the single config source
+  observability.py                LangSmith tracing: spans, token usage, flush
+  schemas.py                      Segment and Chunk dataclasses, shared by ingest and retrieval
+  checkpoint.py                   placeholder — no checkpointer is wired yet
+  main.py                         app factory and lifespan; the app.main:app entrypoint
+  api/                            routes, deps (the composition root), request models
+  graphs/                         query_graph.py (wiring only) + routing.py (routers)
+  state/query_state.py            QueryState TypedDict with accumulating reducers
+  nodes/                          retrieval/ (5 files) and generation/ (4) — the graph nodes
+  models/                         llm.py (OpenAI client) and embeddings.py (Embedder)
+  retrievers/faiss_index.py       build, persist, range-filtered search
+  stores/                         metadata.py and jobs.py — SQLite
+  prompts/                        five .md system prompts + loader.py
+  ingest/                         pipeline, chunker, transcribe, validate, chapter_detect
+  tools/                          placeholder — no tools yet
 evals/
   metrics.py                      hit@k, recall@k, MRR, nDCG, random baseline
   dataset.py                      time-anchored ground truth and validation
@@ -195,7 +177,7 @@ scripts/
   start.sh                        bring the stack up; idempotent
   stop.sh                         take it down
   restart.sh                      reload code into a running stack
-tests/                            382 tests, no language model required
+tests/                            490 tests (293 unit + 197 integration), no language model required
 ```
 
 Not yet present: entity extraction, embedding quality gates, and cross-model transcription retry.
@@ -400,8 +382,8 @@ estimate extrapolated from the files already finished. The same lines are logged
 so a terminal running the server shows the same progress:
 
 ```
-INFO app.services.ingestion: transcribing 3/5: odyssey_03_homer_butler_64kb.mp3
-INFO app.services.ingestion:   done 3/5 — 23.1 min audio at 5.6x realtime, ~11 min left
+INFO app.ingest.pipeline: transcribing 3/5: odyssey_03_homer_butler_64kb.mp3
+INFO app.ingest.pipeline:   done 3/5 — 23.1 min audio at 5.6x realtime, ~11 min left
 ```
 
 Background jobs run inside the API process, so a restart interrupts any ingestion in flight. Such
@@ -672,7 +654,7 @@ them.
 .venv/bin/python -m pytest tests/ -q
 ```
 
-382 tests, about fifteen seconds, **no language model required**. Tests run against
+490 tests, about fifteen seconds, **no language model required**. Tests run against
 `data/fixtures/kessel_point.json`, a synthetic three-chapter transcript with known timestamps, so
 chunk boundaries, chapter isolation, and timestamp mapping can be asserted exactly without audio.
 

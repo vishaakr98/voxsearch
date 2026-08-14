@@ -2,7 +2,7 @@
 
 Two halves on purpose.
 
-`FACTORIES` is the only place in this package that names an import path, so the restructure edits
+`FACTORIES` is the only place in this package that names an import path, so a future move edits
 one table. A failure here after a move means "update the path", which is expected churn — not a
 behaviour regression.
 
@@ -35,7 +35,7 @@ FACTORIES = {
 # The three that used to live inline in the graph file, before the restructure extracted them.
 # They are plain functions, not factories, which is why they get their own table rather than
 # joining FACTORIES above.
-INLINE_NODES = {
+TERMINAL_NODES = {
     "bump_retry": ("app.nodes.generation.terminal", "bump_retry"),
     "disclaim": ("app.nodes.generation.terminal", "disclaim"),
     "no_content": ("app.nodes.generation.terminal", "no_content"),
@@ -56,11 +56,11 @@ def test_every_factory_is_importable_and_is_itself_callable(node):
     assert callable(factory)
 
 
-@pytest.mark.parametrize("node", sorted(INLINE_NODES))
-def test_every_inline_node_is_importable_and_callable(node):
+@pytest.mark.parametrize("node", sorted(TERMINAL_NODES))
+def test_every_terminal_node_is_importable_and_callable(node):
     import importlib
 
-    module_path, attribute = INLINE_NODES[node]
+    module_path, attribute = TERMINAL_NODES[node]
     assert callable(getattr(importlib.import_module(module_path), attribute))
 
 

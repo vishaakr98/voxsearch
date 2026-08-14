@@ -500,7 +500,7 @@ def test_blocking_calls_send_only_what_is_expected():
 def dispatch(monkeypatch, **overrides):
     """Resolves get_llm() against explicit settings, never the developer's .env.
 
-    `_env_file=None` is the pattern test_tracing.py established for exactly this: otherwise whoever
+    `_env_file=None` is the pattern test_observability.py established for exactly this: otherwise whoever
     runs the suite decides the result, and a real key would make these assertions pass or fail based
     on the machine rather than the code.
     """

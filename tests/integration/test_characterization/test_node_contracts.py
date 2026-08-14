@@ -17,7 +17,7 @@ import pytest
 
 from app.state.query_state import new_query_state
 from app.models.llm import NullLLM
-from tests.test_characterization.conftest import STUB_CHUNKS
+from tests.integration.test_characterization.conftest import STUB_CHUNKS
 
 # ------------------------------------------------------------------------------ the import half
 

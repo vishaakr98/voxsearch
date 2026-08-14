@@ -195,7 +195,7 @@ FILE_STEMS = {
     "requery.system": "requery_system",
 }
 
-PROMPTS_DIR = Path(__file__).resolve().parents[2] / "app" / "prompts"
+PROMPTS_DIR = Path(__file__).resolve().parents[3] / "app" / "prompts"
 
 
 def test_every_prompt_file_has_a_pin_and_every_pin_has_a_file():

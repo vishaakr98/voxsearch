@@ -177,7 +177,7 @@ scripts/
   start.sh                        bring the stack up; idempotent
   stop.sh                         take it down
   restart.sh                      reload code into a running stack
-tests/                            490 tests (293 unit + 197 integration), no language model required
+tests/                            492 tests (295 unit + 197 integration), no language model required
 ```
 
 Not yet present: entity extraction, embedding quality gates, and cross-model transcription retry.
@@ -654,7 +654,7 @@ them.
 .venv/bin/python -m pytest tests/ -q
 ```
 
-490 tests, about fifteen seconds, **no language model required**. Tests run against
+492 tests, about fifteen seconds, **no language model required**. Tests run against
 `data/fixtures/kessel_point.json`, a synthetic three-chapter transcript with known timestamps, so
 chunk boundaries, chapter isolation, and timestamp mapping can be asserted exactly without audio.
 

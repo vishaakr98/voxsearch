@@ -81,8 +81,8 @@ scripts/restart.sh
 
 Test:
 ```bash
-.venv/bin/python -m pytest -q                # 490
-.venv/bin/python -m pytest tests/unit -q         # 293 — no language model, no FastAPI TestClient
+.venv/bin/python -m pytest -q                # 492
+.venv/bin/python -m pytest tests/unit -q         # 295 — no language model, no FastAPI TestClient
 .venv/bin/python -m pytest tests/integration -q  # 197 — API, characterization, contracts, graphs
 ```
 

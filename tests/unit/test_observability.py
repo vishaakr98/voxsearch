@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.settings import Settings
-from app import observability as tracing
+from app import observability
 
 
 TRACING_ENV = (
@@ -54,8 +54,8 @@ def defaults(**overrides) -> Settings:
 
 def test_tracing_is_off_by_default():
     assert defaults().enable_tracing is False
-    assert tracing.configure(defaults()) is False
-    assert tracing.is_enabled() is False
+    assert observability.configure(defaults()) is False
+    assert observability.is_enabled() is False
 
 
 def test_a_stray_environment_variable_cannot_turn_tracing_on(monkeypatch):
@@ -65,15 +65,15 @@ def test_a_stray_environment_variable_cannot_turn_tracing_on(monkeypatch):
     monkeypatch.setenv("LANGSMITH_TRACING", "true")
     monkeypatch.setenv("LANGSMITH_API_KEY", "ls__pretend")
 
-    assert tracing.configure(defaults(enable_tracing=False)) is False
-    assert tracing.is_enabled() is False
+    assert observability.configure(defaults(enable_tracing=False)) is False
+    assert observability.is_enabled() is False
     assert "LANGSMITH_TRACING" not in __import__("os").environ
 
 
 def test_enabling_without_a_key_does_not_pretend_to_trace(monkeypatch):
     """Better to say so than to run as if traces were being recorded when none are."""
-    assert tracing.configure(defaults(enable_tracing=True)) is False
-    assert tracing.is_enabled() is False
+    assert observability.configure(defaults(enable_tracing=True)) is False
+    assert observability.is_enabled() is False
 
 
 def test_the_key_can_come_from_settings_rather_than_the_environment():
@@ -83,20 +83,20 @@ def test_the_key_can_come_from_settings_rather_than_the_environment():
     import os
 
     settings = defaults(enable_tracing=True, langsmith_api_key="ls__from_settings")
-    assert tracing.configure(settings) is True
+    assert observability.configure(settings) is True
     assert os.environ["LANGSMITH_API_KEY"] == "ls__from_settings"
 
 
 def test_an_environment_key_still_works_without_one_in_settings(monkeypatch):
     monkeypatch.setenv("LANGSMITH_API_KEY", "ls__from_env")
-    assert tracing.configure(defaults(enable_tracing=True)) is True
+    assert observability.configure(defaults(enable_tracing=True)) is True
 
 
 def test_enabling_with_a_key_sets_the_sdk_switches(monkeypatch):
     import os
 
     monkeypatch.setenv("LANGSMITH_API_KEY", "ls__pretend")
-    assert tracing.configure(defaults(enable_tracing=True, tracing_project="proj")) is True
+    assert observability.configure(defaults(enable_tracing=True, tracing_project="proj")) is True
     assert os.environ["LANGSMITH_TRACING"] == "true"
     assert os.environ["LANGSMITH_PROJECT"] == "proj"
 
@@ -105,20 +105,20 @@ def test_hide_io_masks_payloads(monkeypatch):
     import os
 
     monkeypatch.setenv("LANGSMITH_API_KEY", "ls__pretend")
-    tracing.configure(defaults(enable_tracing=True, tracing_hide_io=True))
+    observability.configure(defaults(enable_tracing=True, tracing_hide_io=True))
     assert os.environ["LANGSMITH_HIDE_INPUTS"] == "true"
     assert os.environ["LANGSMITH_HIDE_OUTPUTS"] == "true"
 
 
 def test_spans_are_inert_when_tracing_is_off():
-    with tracing.span("anything", detail=1):
+    with observability.span("anything", detail=1):
         pass
-    span = tracing.llm_span(
+    span = observability.llm_span(
         "generate", "gpt-4o", [{"role": "user", "content": "hi"}], provider="openai"
     )
     with span as call:
         call.record("some answer", None)
-    assert tracing.current_run_tree() is None
+    assert observability.current_run_tree() is None
 
 
 def response(prompt_tokens=1200, completion_tokens=80, cached=None):
@@ -136,7 +136,7 @@ def response(prompt_tokens=1200, completion_tokens=80, cached=None):
 def test_token_counts_are_read_from_the_response():
     """`complete` returns the string, so without this the counts would be discarded with the rest of
     the response and every trace would show a call that apparently cost nothing."""
-    assert tracing._usage(response()) == {
+    assert observability._usage(response()) == {
         "input_tokens": 1200,
         "output_tokens": 80,
         "total_tokens": 1280,
@@ -146,25 +146,25 @@ def test_token_counts_are_read_from_the_response():
 def test_a_response_without_counts_reports_none():
     """Not zeros. A streamed call whose usage chunk never arrived reported no counts; saying 0 would
     make it indistinguishable from a call that really was free."""
-    assert tracing._usage(object()) == {}
+    assert observability._usage(object()) == {}
 
 
 def test_cached_prompt_tokens_are_surfaced():
     """The same system prompt is resent on all five stages, so prompt caching is the main lever on
     cost — and a lever nobody adjusts if it is invisible."""
-    assert tracing._cached_tokens(response(cached=1024)) == {"cached_prompt_tokens": 1024}
-    assert tracing._cached_tokens(response()) == {}
+    assert observability._cached_tokens(response(cached=1024)) == {"cached_prompt_tokens": 1024}
+    assert observability._cached_tokens(response()) == {}
 
 
 def test_a_recorded_call_carries_the_counts_and_the_cache_metadata():
     """Everything in `record` runs inside one try/except that logs and moves on, so a mistake there
     is invisible except as metadata that quietly stopped arriving."""
     run = SimpleNamespace(outputs=None, extra={})
-    tracing.LLMCall(run).record("an answer", response(cached=512))
+    observability.LLMCall(run).record("an answer", response(cached=512))
 
     assert run.outputs["usage_metadata"]["total_tokens"] == 1280
     assert run.extra["metadata"]["cached_prompt_tokens"] == 512
 
 
 def test_recording_without_a_span_is_harmless():
-    tracing.LLMCall().record("text", response())
+    observability.LLMCall().record("text", response())

@@ -10,7 +10,7 @@ from typing import Callable, Iterator, Protocol, TypeVar
 from pydantic import BaseModel, ValidationError
 
 from app.settings import get_settings
-from app import observability as tracing
+from app import observability
 
 logger = logging.getLogger(__name__)
 
@@ -241,7 +241,7 @@ class OpenAILLM:
         if sink is not None:
             return self._complete_streaming(prompt, system, sink)
         messages = self._messages(prompt, system)
-        with tracing.llm_span(
+        with observability.llm_span(
             "generate", self.model, messages, provider="openai", **self._options(self.model)
         ) as call:
             try:
@@ -262,7 +262,7 @@ class OpenAILLM:
         """
         parts: list[str] = []
         messages = self._messages(prompt, system)
-        with tracing.llm_span(
+        with observability.llm_span(
             "generate",
             self.model,
             messages,
@@ -319,7 +319,7 @@ class OpenAILLM:
             },
         }
         for attempt in (1, 2):
-            with tracing.llm_span(
+            with observability.llm_span(
                 schema.__name__,
                 self.judge_model,
                 messages,

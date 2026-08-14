@@ -14,7 +14,7 @@ from app.schemas import Chunk, Segment
 from app.models.embeddings import Embedder
 from app.ingest.transcribe import WhisperTranscriber
 from app.ingest.validate import QualityReport, assess
-from app import observability as tracing
+from app import observability
 from app.retrievers.faiss_index import BookIndex, build_index, save_index
 from app.stores.metadata import MetadataStore
 
@@ -67,13 +67,13 @@ def ingest_book(
     # dominates the wall clock is transcription and its throughput varies with how hard the
     # machine has been working — which a trace shows per ingestion, where the benchmark harness
     # only shows it on demand.
-    with tracing.span(
+    with observability.span(
         f"ingest:{book_id}",
         files=len(paths),
         batch_size=getattr(transcriber, "batch_size", 0),
         transcription_model=getattr(transcriber, "transcript_model", ""),
     ):
-        with tracing.span("transcribe", files=len(paths)):
+        with observability.span("transcribe", files=len(paths)):
             parts, transcription_warnings = _transcribe_all(paths, chapters, transcriber, report)
         warnings.extend(transcription_warnings)
 
@@ -85,17 +85,17 @@ def ingest_book(
             raise IngestionError("transcription produced no speech in any file")
 
         report("chunking", f"{len(segments)} segments")
-        with tracing.span("chunk", segments=len(segments)):
+        with observability.span("chunk", segments=len(segments)):
             chunks = _chunk(segments, embedder)
         if not chunks:
             raise IngestionError("chunking produced no chunks")
 
         report("embedding", f"{len(chunks)} chunks")
-        with tracing.span("embed", chunks=len(chunks), model=embedder.model_name):
+        with observability.span("embed", chunks=len(chunks), model=embedder.model_name):
             vectors = embedder.encode_chunks(chunks)
 
         report("indexing", f"{len(chunks)} vectors")
-        with tracing.span("index", vectors=len(chunks)):
+        with observability.span("index", vectors=len(chunks)):
             index = build_index(chunks, vectors, embedder.model_name)
             save_index(index, index_dir / book_id)
 

@@ -11,17 +11,21 @@ strips trailing whitespace inside those just as happily as inside a `.md` file) 
 generated (a golden built by calling the thing it guards proves nothing).
 
 Run this file BEFORE the extraction (C16): it passes against the current inline constants. Run
-it after: it must still pass. Any difference is the RED signal. `app/prompts/` does not exist
-yet on this tree, so the file-on-disk assertions that only make sense post-extraction are not
-here — adding them now would be pinning a loader that has not been written, not today's code.
+it after: it must still pass. Any difference is the RED signal.
+
+C16 also adds the three file-on-disk and loader assertions below, deferred from C2 because
+`app/prompts/` did not exist yet on that tree — pinning a loader that had not been written would
+have been pinning nothing.
 """
 
 import hashlib
+from pathlib import Path
 
 import pytest
 
 from app.nodes.generation import generate, self_check
 from app.nodes.retrieval import query_analysis, relevance_score, requery
+from app.prompts.loader import load as load_prompt
 
 GOLDEN_GENERATE_SYSTEM = (
     "You answer questions about audio content using only the excerpts provided.\n"
@@ -180,3 +184,53 @@ def test_no_prompt_gained_or_lost_edge_whitespace(name):
         "an editor added trailing whitespace inside the body"
     )
     assert "\t" not in text, "a tab appeared where the original had spaces"
+
+
+# name (as used above) -> the file stem load() and app/prompts/*.md both key on.
+FILE_STEMS = {
+    "generate.system": "generate_system",
+    "self_check.system": "self_check_system",
+    "relevance_score.system": "relevance_system",
+    "query_analysis.system": "query_analysis_system",
+    "requery.system": "requery_system",
+}
+
+PROMPTS_DIR = Path(__file__).resolve().parents[2] / "app" / "prompts"
+
+
+def test_every_prompt_file_has_a_pin_and_every_pin_has_a_file():
+    """Deferred from C2: `app/prompts/` did not exist yet, so there was no directory to scan.
+
+    A two-way set comparison rather than one direction each way: a `.md` file added without a
+    golden would pass silently forever (nothing sends new prompts to OpenAI without review), and
+    a pin whose file was renamed or deleted would otherwise only surface as an import error far
+    from this test, in whichever node module still calls the old name.
+    """
+    on_disk = {path.stem for path in PROMPTS_DIR.glob("*.md")}
+    assert on_disk == set(FILE_STEMS.values())
+
+
+@pytest.mark.parametrize("name", sorted(FILE_STEMS))
+def test_the_file_on_disk_is_the_golden_plus_one_trailing_newline(name):
+    """States the on-disk convention explicitly rather than leaving it implied by the loader.
+
+    Read as raw bytes, not through `load()`: this checks what is actually committed to the repo,
+    independent of whatever the loader does with it. Exactly one trailing newline, not zero (an
+    editor that strips it) and not two (a blank line left at the end of the file).
+    """
+    _, golden = PROMPTS[name]
+    raw = (PROMPTS_DIR / f"{FILE_STEMS[name]}.md").read_bytes()
+    assert raw == golden.encode("utf-8") + b"\n"
+
+
+@pytest.mark.parametrize("name", sorted(FILE_STEMS))
+def test_load_returns_the_golden_exactly(name):
+    """The one test that would have caught the hazard this commit exists to avoid.
+
+    `load()` reads a file that ends with a newline the golden does not have. If `rstrip("\\n")`
+    were ever removed from `app/prompts/loader.py`, this fails immediately with a one-character
+    diff at the end of the string — rather than the loader silently mailing a different system
+    prompt to OpenAI while every other test still passes.
+    """
+    _, golden = PROMPTS[name]
+    assert load_prompt(FILE_STEMS[name]) == golden

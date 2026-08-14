@@ -9,6 +9,7 @@ from app.settings import get_settings
 from app.state.query_state import QueryState
 from app.nodes.generation.context_assembly import header
 from app.models.llm import LLM
+from app.prompts.loader import load as load_prompt
 
 CITATION = re.compile(r"\[ch(\d+)\s+(\d+):(\d{2})\]")
 SENTENCE = re.compile(r"[^.!?]+[.!?]?")
@@ -22,14 +23,7 @@ REFUSAL_MARKERS = (
     "cannot answer",
 )
 
-SYSTEM_PROMPT = """You audit an answer against the excerpts it was based on.
-
-Break the answer into its individual factual claims. For each claim, set `support` to the exact
-sentence from the excerpts that establishes it, copied word for word. If no excerpt establishes
-the claim, leave `support` empty.
-
-Do not judge whether the answer is good. Only extract claims and locate their supporting text.
-Copy supporting text verbatim; do not paraphrase it."""
+SYSTEM_PROMPT = load_prompt("self_check_system")
 
 
 class ClaimCheck(BaseModel):

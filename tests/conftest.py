@@ -4,9 +4,10 @@ from pathlib import Path
 import pytest
 from transformers import AutoTokenizer
 
-from app.nodes.chunking.chunk import Chunker, Segment
-from app.nodes.embedding.embed import Embedder
-from app.services.faiss_service import build_index
+from app.ingest.chunker import Chunker
+from app.schemas import Segment
+from app.models.embeddings import Embedder
+from app.retrievers.faiss_index import build_index
 
 FIXTURE = Path(__file__).resolve().parent.parent / "data" / "fixtures" / "kessel_point.json"
 MODEL = "all-MiniLM-L6-v2"
@@ -17,12 +18,12 @@ def never_call_anyone_from_the_test_suite():
     """The suite must not send anything to LangSmith or OpenAI, whatever this machine is configured
     to do.
 
-    `Settings` reads `.env`, and `create_app` hands those settings to `tracing.configure` — so a
+    `Settings` reads `.env`, and `create_app` hands those settings to `observability.configure` — so a
     developer with tracing enabled and a real key made the API tests upload their own traces.
     Observed doing exactly that, against a live endpoint, before this existed.
 
     The same hazard now has a bill attached. `get_llm()` is reachable from `Services.create()` and
-    from `evaluation/sweep.py`, and reads the same `.env`, so a real `OPENAI_API_KEY` would make the
+    from `evals/sweep.py`, and reads the same `.env`, so a real `OPENAI_API_KEY` would make the
     suite spend money. Pinning the provider to "none" is what that setting exists for; the key is
     cleared as well so nothing can infer a provider from its presence.
 
@@ -99,7 +100,7 @@ class ScriptedLLM:
         self.systems.append(system)
         # Honours the token sink the way OpenAILLM does, so tests of the streaming endpoint
         # exercise the real path rather than a version of it that never emits anything.
-        from app.services.llm_service import _token_sink
+        from app.models.llm import _token_sink
 
         sink = _token_sink.get()
         if sink is not None:
@@ -144,7 +145,7 @@ def classify_like_the_rules(prompt: str):
     competent model across every query a test throws at it — a summary question still widens top_k,
     a factual one still narrows it — so tests assert on the pipeline rather than on a canned answer.
     """
-    from app.graphs.states import new_query_state
+    from app.state.query_state import new_query_state
     from app.nodes.retrieval.query_analysis import QueryClassification, analyse_query
 
     question = prompt.split("Question:", 1)[-1].strip()
@@ -191,7 +192,7 @@ def late_start_graph(embedder):
     everything. The Kessel fixture cannot reach a zero cutoff because its first chunk
     starts at 0.0."""
     from app.graphs.query_graph import build_query_graph
-    from app.nodes.chunking.chunk import Chunk
+    from app.schemas import Chunk
 
     chunks = [
         Chunk("the keeper trimmed the wick", 1, 10.0, 14.0, 6, 0),

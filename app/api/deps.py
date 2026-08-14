@@ -8,17 +8,17 @@ from pathlib import Path
 
 from fastapi import HTTPException, Request
 
-from app.config import Settings, get_settings
+from app.settings import Settings, get_settings
 from app.graphs.query_graph import build_query_graph
-from app.nodes.embedding.embed import Embedder
-from app.nodes.transcription.transcribe import WhisperTranscriber
-from app.services.faiss_service import BookIndex, load_index
-from app.services.ingestion import rebuild_index
+from app.models.embeddings import Embedder
+from app.ingest.transcribe import WhisperTranscriber
+from app.retrievers.faiss_index import BookIndex, load_index
+from app.ingest.pipeline import rebuild_index
 
 logger = logging.getLogger(__name__)
-from app.services.job_service import JobStore
-from app.services.llm_service import LLM, get_llm
-from app.services.metadata_service import MetadataStore
+from app.stores.jobs import JobStore
+from app.models.llm import LLM, get_llm
+from app.stores.metadata import MetadataStore
 
 SLUG = re.compile(r"[^a-z0-9]+")
 

@@ -69,7 +69,7 @@ PYEOF
   # OPENAI_API_KEY alias, environment-over-file precedence, and llm_provider=none. Prints one
   # token, never the key.
   case "$("$PY" - <<'PYEOF' 2>/dev/null
-from app.config import get_settings
+from app.settings import get_settings
 s = get_settings()
 print(s.llm_provider if s.llm_provider != "openai" else ("ok" if s.openai_api_key else "nokey"))
 PYEOF
@@ -88,7 +88,7 @@ PYEOF
     # same error inside a log the reader has no reason to open yet.
     *)
       warn "note: could not read the LLM configuration; the API will likely fail to start. Run:"
-      warn "      $PY -c 'from app.config import get_settings; get_settings()'"
+      warn "      $PY -c 'from app.settings import get_settings; get_settings()'"
       ;;
   esac
 }

@@ -27,14 +27,14 @@ from app.api.models import (
     RetrievedChunk,
     UploadResponse,
 )
-from app.nodes.chunking.chapter_detect import detect_chapters
-from app.graphs.states import new_query_state
+from app.ingest.chapter_detect import detect_chapters
+from app.state.query_state import new_query_state
 from app.nodes.generation.self_check import citations
-from app.services.ingestion import IngestionError, ingest_book
-from app.services.job_service import JobRecord
-from app.services import tracing
-from app.services.llm_service import streaming_to
-from app.services.metadata_service import BookRecord
+from app.ingest.pipeline import IngestionError, ingest_book
+from app.stores.jobs import JobRecord
+from app import observability
+from app.models.llm import streaming_to
+from app.stores.metadata import BookRecord
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -424,7 +424,7 @@ def ask_stream(services: Deps, request: AskRequest) -> StreamingResponse:
     events: "queue.Queue[tuple[str, object] | None]" = queue.Queue()
 
     # Captured before the thread starts, while still on the request's context.
-    parent_run = tracing.current_run_tree()
+    parent_run = observability.current_run_tree()
 
     def run() -> None:
         # The sink is context-local, so it has to be installed in the thread that runs the graph.
@@ -433,7 +433,7 @@ def ask_stream(services: Deps, request: AskRequest) -> StreamingResponse:
         # ones look perfectly fine.
         started = time.perf_counter()
         try:
-            with tracing.continued_from(parent_run), streaming_to(
+            with observability.continued_from(parent_run), streaming_to(
                 lambda kind, text: events.put((kind, text))
             ):
                 final: dict = {}

@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from typing import Any, Sequence
 
-from app.config import get_settings
-from app.graphs.states import QueryState
+from app.settings import get_settings
+from app.state.query_state import QueryState
 
 
 def timestamp(seconds: float) -> str:

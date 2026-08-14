@@ -79,19 +79,13 @@ For a tour of the codebase, read README.md — this file assumes you already hav
 10. **`TERMINAL = {COMPLETE, FAILED}` in `app/stores/jobs.py` is unreferenced.** Left in place
     pending a decision on where terminal-state checks should live; don't delete it as dead code
     without checking whether that decision has since been made.
-11. **Four directories are empty husks left over from the restructure:** `app/services/`,
-    `app/nodes/chunking/`, `app/nodes/embedding/`, and `app/nodes/transcription/` each hold nothing
-    but a zero-byte `__init__.py`, and nothing imports any of them. They are not a service layer or
-    a set of node packages waiting to be filled — everything that used to live there moved out by
-    `git mv`: `app/services/faiss_service.py` → `app/retrievers/faiss_index.py`,
-    `app/services/llm_service.py` → `app/models/llm.py`, `app/services/tracing.py` →
-    `app/observability.py`, `app/nodes/chunking/chunk.py` → `app/ingest/chunker.py`,
-    `app/nodes/chunking/chapter_detect.py` → `app/ingest/chapter_detect.py`,
-    `app/nodes/embedding/embed.py` → `app/models/embeddings.py`, and
-    `app/nodes/transcription/{transcribe,validate}.py` → `app/ingest/{transcribe,validate}.py`. The
-    four now-empty directories were left behind rather than deleted, pending a decision on whether
-    to remove them outright. Don't delete them without checking whether that decision has since
-    been made, and don't infer a layer or a plan from their presence.
+11. **There is no `app/services/` any more, and `app/nodes/` holds only real graph nodes.** Both
+    facts are recent: the restructure emptied `services/`, `nodes/chunking/`, `nodes/embedding/`
+    and `nodes/transcription/` and then deleted the husks. Retrieval and generation code lives in
+    `app/nodes/{retrieval,generation}/`; everything else went to `models/`, `retrievers/`,
+    `stores/`, `schemas.py`, `observability.py`, or `ingest/`. If you are reading an older commit,
+    a doc, or a stale editor tab that references `app/services/*` or `app/nodes/chunking/*`,
+    `git log --follow` on the new path will show you where it went.
 
 ## Commands
 

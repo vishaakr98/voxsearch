@@ -153,16 +153,13 @@ app/
   api/                            routes, deps (the composition root), request models
   graphs/                         query_graph.py (wiring only) + routing.py (routers)
   state/query_state.py            QueryState TypedDict with accumulating reducers
-  nodes/                          five subdirectories: retrieval/ (5 files) and generation/ (4)
-                                    are the graph nodes; chunking/, embedding/, and transcription/
-                                    are empty husks left by the restructure — see CLAUDE.md
+  nodes/                          retrieval/ (5 files) and generation/ (4) — the graph nodes
   models/                         llm.py (OpenAI client) and embeddings.py (Embedder)
   retrievers/faiss_index.py       build, persist, range-filtered search
   stores/                         metadata.py and jobs.py — SQLite
   prompts/                        five .md system prompts + loader.py
   ingest/                         pipeline, chunker, transcribe, validate, chapter_detect
   tools/                          placeholder — no tools yet
-  services/                       empty husk left by the restructure — see CLAUDE.md
 evals/
   metrics.py                      hit@k, recall@k, MRR, nDCG, random baseline
   dataset.py                      time-anchored ground truth and validation

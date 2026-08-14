@@ -18,7 +18,7 @@ def never_call_anyone_from_the_test_suite():
     """The suite must not send anything to LangSmith or OpenAI, whatever this machine is configured
     to do.
 
-    `Settings` reads `.env`, and `create_app` hands those settings to `tracing.configure` — so a
+    `Settings` reads `.env`, and `create_app` hands those settings to `observability.configure` — so a
     developer with tracing enabled and a real key made the API tests upload their own traces.
     Observed doing exactly that, against a live endpoint, before this existed.
 

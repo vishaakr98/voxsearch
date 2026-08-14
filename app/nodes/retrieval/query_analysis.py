@@ -5,9 +5,10 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from app.config import get_settings
-from app.graphs.states import QueryState
-from app.services.llm_service import LLM
+from app.settings import get_settings
+from app.state.query_state import QueryState
+from app.models.llm import LLM
+from app.prompts.loader import load as load_prompt
 
 FACTUAL = "factual"
 ANALYTICAL = "analytical"
@@ -91,8 +92,8 @@ def classify_scope(query: str, query_type: str) -> str:
 def analyse_query(state: QueryState) -> dict:
     """Heuristic stand-in for the LLM analysis node.
 
-    Deliberately rule-based for now: it makes the graph runnable without Ollama, and the
-    rules are cheap to compare against the LLM later — if the LLM does not beat regexes on
+    Deliberately rule-based for now: it makes the graph runnable with no provider configured, and
+    the rules are cheap to compare against the LLM later — if the LLM does not beat regexes on
     a labelled set, it is 400ms per query buying nothing.
     """
     query = state["query"]
@@ -109,24 +110,7 @@ def _matches(lowered: str, patterns: tuple[str, ...]) -> bool:
     return any(re.search(pattern, lowered) for pattern in patterns)
 
 
-LLM_SYSTEM_PROMPT = """You classify a question asked about an audio recording, to decide how
-widely to search it.
-
-query_type:
-- factual: asks for a specific fact, name, number or date
-- specific: asks for exact wording — a quote or verbatim line
-- analytical: asks why something happened, or about meaning, motive, or themes
-- summary: asks what happened over a span of the recording, such as a chapter or the whole book
-
-query_scope:
-- narrow: about one moment, scene, or fact
-- broad: about a chapter, a whole recording, a character across time, or a theme
-
-The hardest distinction: "what happened to <person or thing>" is factual and narrow, because it
-asks about one subject. "What happened in chapter three" is summary and broad, because it asks
-about a span. Both begin the same way; the object decides.
-
-Give your reasoning in one short sentence first, then the labels."""
+LLM_SYSTEM_PROMPT = load_prompt("query_analysis_system")
 
 
 class QueryClassification(BaseModel):

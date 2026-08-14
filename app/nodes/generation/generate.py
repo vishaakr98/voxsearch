@@ -1,17 +1,11 @@
 from __future__ import annotations
 
-from app.graphs.states import QueryState
+from app.state.query_state import QueryState
 from app.nodes.generation.context_assembly import header
-from app.services.llm_service import LLM
+from app.models.llm import LLM
+from app.prompts.loader import load as load_prompt
 
-SYSTEM_PROMPT = """You answer questions about audio content using only the excerpts provided.
-
-Rules:
-- Use only information present in the excerpts. Never add outside knowledge.
-- Cite the excerpt marker, for example [ch2 1:32], after each claim you make.
-- If the excerpts do not contain the answer, say exactly that and stop.
-- Do not speculate about what happens later in the recording.
-- Be concise and answer the question that was asked."""
+SYSTEM_PROMPT = load_prompt("generate_system")
 
 STYLE = {
     "factual": "Answer directly in one or two sentences, then cite.",

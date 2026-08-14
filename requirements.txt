@@ -2,12 +2,12 @@ faiss-cpu==1.14.3
 fastapi==0.141.1
 faster-whisper==1.2.1
 langgraph==1.2.10
-# Already arrives under langgraph via langchain-core; pinned because app/services/tracing.py
+# Already arrives under langgraph via langchain-core; pinned because app/observability.py
 # imports it directly, and a dependency you rely on should not be one you happen to have.
 langsmith==0.10.15
 numpy==2.5.1
-# Both providers are retained. ollama is the local path; openai is the default.
-ollama==0.6.2
+# The only provider. Imported lazily inside OpenAILLM.__init__ so app.models.llm still
+# imports without it, which is what makes "the package is missing" a warning rather than a crash.
 openai==2.53.0
 pydantic==2.13.4
 pydantic-settings==2.14.2

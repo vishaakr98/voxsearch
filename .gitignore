@@ -22,5 +22,7 @@ mlflow.db
 *.sqlite
 *.db
 
+.superpowers/
+
 # Runtime logs written by scripts/restart.sh.
 logs/

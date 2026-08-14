@@ -1,32 +1,12 @@
 # Deployment and reproducibility, not local development.
 #
-# On macOS, Docker runs a Linux VM with no Metal access, so Whisper and Ollama fall back to plain
-# CPU and inference is several times slower than running them natively. Develop with a local
-# virtualenv; use this to hand someone a working system.
+# On macOS, Docker runs a Linux VM with no Metal access, so the embedder loses MPS. Transcription is
+# slower too, but from VM overhead rather than Metal — CTranslate2 is CPU-bound either way. Develop
+# with a local virtualenv; use this to hand someone a working system.
 
 name: voxsearch
 
 services:
-  # Commented out, not deleted. This was the one place that started Ollama unconditionally, and
-  # `api.depends_on` below blocked the API until it was healthy — so leaving it would contradict
-  # "nothing starts Ollama" and would also refuse to start the API without a 5 GB model server.
-  # Restore this block, the depends_on, the volume, and VOXSEARCH_LLM_HOST together.
-  #
-  # ollama:
-  #   image: ollama/ollama:latest
-  #   ports:
-  #     - "11434:11434"
-  #   volumes:
-  #     - ollama_models:/root/.ollama
-  #   healthcheck:
-  #     # `ollama list` succeeds only once the server is actually serving, unlike a port check.
-  #     test: ["CMD", "ollama", "list"]
-  #     interval: 10s
-  #     timeout: 5s
-  #     retries: 12
-  #     start_period: 30s
-  #   restart: unless-stopped
-
   api:
     build: .
     ports:
@@ -35,7 +15,6 @@ services:
       VOXSEARCH_LLM_PROVIDER: openai
       # Passed through from the host rather than written here: this file is committed.
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      # VOXSEARCH_LLM_HOST: http://ollama:11434   # only with the ollama service restored
       VOXSEARCH_DATA_DIR: /srv/data
       VOXSEARCH_FAISS_STORE_DIR: /srv/faiss_store
       VOXSEARCH_DATABASE_PATH: /srv/data/voxsearch.db
@@ -47,9 +26,6 @@ services:
       # Models are ~5 GB across Whisper and the embedder. A named volume keeps them across
       # rebuilds, so changing a line of code does not re-download them.
       - model_cache:/models
-    # depends_on:
-    #   ollama:
-    #     condition: service_healthy
     restart: unless-stopped
 
   frontend:
@@ -78,7 +54,6 @@ services:
     restart: unless-stopped
 
 volumes:
-  # ollama_models:
   model_cache:
   api_data:
   api_index:

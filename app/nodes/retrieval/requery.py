@@ -2,23 +2,13 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
-from app.config import get_settings
-from app.graphs.states import QueryState
+from app.settings import get_settings
+from app.state.query_state import QueryState
 from app.nodes.retrieval.query_analysis import DEFAULT_TOP_K
-from app.services.llm_service import LLM
+from app.models.llm import LLM
+from app.prompts.loader import load as load_prompt
 
-SYSTEM_PROMPT = """You rewrite a search query that failed to retrieve useful passages from an
-audio transcript.
-
-The search matches on meaning, not keywords, so rewrite to describe the passage that would
-contain the answer rather than to rephrase the question.
-
-- If the query was too specific, broaden it: name the kind of event, not the exact detail.
-- If it was too vague, add the concrete nouns and actions likely to appear in the passage.
-- Keep proper nouns from the original; they are usually the strongest signal.
-- Never invent details that were not in the original query.
-
-Return only the rewritten query."""
+SYSTEM_PROMPT = load_prompt("requery_system")
 
 
 class RewrittenQuery(BaseModel):

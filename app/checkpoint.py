@@ -30,5 +30,3 @@ None of that is imported here. `langgraph_checkpoint_sqlite` is present in this 
 a transitive pull, not a direct one — it is not in requirements.txt, and nothing in this app
 imports it. This module is a placeholder, not the place an undeclared dependency arrives through.
 """
-
-from __future__ import annotations
